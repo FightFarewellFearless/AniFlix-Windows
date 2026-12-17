@@ -1,0 +1,13 @@
+{
+    "anime4kPreset": "mode_a_fast",
+    "audioMixingMode": "auto",
+    "colorScheme": "auto",
+    "enableBatteryTimeInfo": "false",
+    "enableNowPlayingNotification": "false",
+    "historyKeyCollectionsOrder": "[]",
+    "searchHistory": "[]",
+    "videoUpscalerMode": "off",
+    "vsrAutoSwitchGpu": "true",
+    "vsrScaleFactor": "auto",
+    "watchLater": "[]"
+}
