@@ -49,17 +49,42 @@ class HistoryItem {
   }
 
   Map<String, dynamic> toJson() {
+    final bool novel = isNovel == true;
+    final bool comics = !novel && isComics == true;
+    final bool movie = !novel && !comics && isMovie == true;
+
+    num? serializedDuration;
+    if (lastDuration != null) {
+      if (novel || comics || lastDuration == lastDuration!.roundToDouble()) {
+        serializedDuration = lastDuration!.round();
+      } else {
+        serializedDuration = lastDuration;
+      }
+    }
+
     return {
-      if (resolution != null) 'resolution': resolution,
-      if (lastDuration != null) 'lastDuration': lastDuration,
+      'resolution': ?resolution,
+      'lastDuration': ?serializedDuration,
       'title': title,
       'episode': episode,
       'link': link,
       'thumbnailUrl': thumbnailUrl,
       'date': date,
-      if (isMovie != null) 'isMovie': isMovie,
-      if (isComics != null) 'isComics': isComics,
-      if (isNovel != null) 'isNovel': isNovel,
+      // Match Android (d:\projects\aniflix) HistoryJSON boolean presence exactly
+      // so Android's strict `===` merge check never sees `false !== undefined`.
+      if (novel) ...{
+        'isMovie': false,
+        'isComics': false,
+        'isNovel': true,
+      } else if (comics) ...{
+        'isMovie': false,
+        'isComics': true,
+      } else if (movie) ...{
+        'isMovie': true,
+      },
     };
   }
+
+  String get storageKey =>
+      'historyItem:${title.trim()}:${isComics == true}:${isMovie == true}:${isNovel == true}';
 }

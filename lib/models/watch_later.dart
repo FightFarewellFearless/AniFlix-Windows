@@ -49,9 +49,10 @@ class WatchLaterItem {
       'thumbnailUrl': thumbnailUrl,
       'date': date,
       'genre': genre,
-      if (isMovie != null) 'isMovie': isMovie,
-      if (isComics != null) 'isComics': isComics,
-      if (isNovel != null) 'isNovel': isNovel,
+      // Android watchLaterJSON only sets `true` flags and omits `false`/`undefined`.
+      if (isMovie == true) 'isMovie': true,
+      if (isComics == true) 'isComics': true,
+      if (isNovel == true) 'isNovel': true,
     };
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../models/subtitle_settings.dart';
@@ -26,6 +28,18 @@ Future<void> showSubtitleSettingsDialog(
   var currentShow = showSubtitles;
   var currentSettings = initialSettings;
   var currentTrackId = activeTrackId;
+  Timer? saveDebounceTimer;
+  SubtitleSettings? pendingSaveSettings;
+
+  void schedulePersist(SubtitleSettings settings) {
+    pendingSaveSettings = settings;
+    saveDebounceTimer?.cancel();
+    saveDebounceTimer = Timer(const Duration(milliseconds: 400), () {
+      final toSave = pendingSaveSettings;
+      pendingSaveSettings = null;
+      toSave?.save();
+    });
+  }
 
   return showDialog<void>(
     context: context,
@@ -38,7 +52,7 @@ Future<void> showSubtitleSettingsDialog(
             setDialogState(() => currentSettings = next);
             onSettingsChanged(next);
             if (persist) {
-              next.save();
+              schedulePersist(next);
             }
           }
 
@@ -327,7 +341,12 @@ Future<void> showSubtitleSettingsDialog(
         },
       );
     },
-  );
+  ).whenComplete(() {
+    saveDebounceTimer?.cancel();
+    final toSave = pendingSaveSettings;
+    pendingSaveSettings = null;
+    toSave?.save();
+  });
 }
 
 class _SliderRow extends StatelessWidget {

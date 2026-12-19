@@ -147,11 +147,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   int _upscalerApplySeq = 0;
 
   Timer? _hideTimer;
-  Timer? _saveTimer;
   Timer? _clockTimer;
   Timer? _seekDebounceTimer;
   Timer? _anime4kResizeTimer;
   int? _queuedSeekSeconds;
+  int _lastSavedProgressSec = -1;
   final List<StreamSubscription<dynamic>> _subs = [];
 
   @override
@@ -166,6 +166,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     _controller = VideoController(_player);
     _controller.rect.addListener(_onControllerRectChanged);
     _pendingSeekSeconds = widget.initialPositionSeconds;
+    _lastSavedProgressSec = widget.initialPositionSeconds?.round() ?? -1;
     _showSubtitles = widget.showSubtitles;
     _subtitleSettings = widget.subtitleSettings ?? SubtitleSettings.loadSync();
     _showBatteryTime = DatabaseManager.instance.getSync('enableBatteryTimeInfo') == 'true';
@@ -174,6 +175,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       _player.stream.position.listen((pos) {
         if (!mounted) return;
         setState(() => _position = pos);
+        if (_playing) {
+          _maybeEmitProgress();
+        }
       }),
     );
     _subs.add(
@@ -266,7 +270,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     _subs.add(
       _player.stream.playing.listen((playing) {
         if (!mounted) return;
+        final wasPlaying = _playing;
         setState(() => _playing = playing);
+        if (wasPlaying && !playing) {
+          _maybeEmitProgress(force: true);
+        }
         _scheduleHideControls();
         _emitPlaybackInfo();
       }),
@@ -280,18 +288,14 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     );
     _subs.add(
       _player.stream.completed.listen((done) {
-        if (done) widget.onEnded?.call();
+        if (done) {
+          _maybeEmitProgress(force: true);
+          widget.onEnded?.call();
+        }
       }),
     );
 
     _openMedia();
-
-    _saveTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      final sec = _position.inSeconds.toDouble();
-      if (sec > 0) {
-        widget.onProgressSeconds?.call(sec);
-      }
-    });
 
     if (_showBatteryTime) {
       _updateClockAndBattery();
@@ -316,6 +320,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       final currentSec = _queuedSeekSeconds ?? _position.inSeconds;
       if (currentSec > 2) {
         _pendingSeekSeconds = currentSec.toDouble();
+        _maybeEmitProgress(force: true, overrideSec: currentSec);
       }
       _restoredPosition = false;
       _buffer = Duration.zero;
@@ -330,6 +335,14 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       _lastEmittedBufferSec = -1;
       _openMedia();
     }
+  }
+
+  void _maybeEmitProgress({bool force = false, int? overrideSec}) {
+    final sec = overrideSec ?? _position.inSeconds;
+    if (sec <= 2 || sec == _lastSavedProgressSec) return;
+    if (!force && (sec - _lastSavedProgressSec).abs() < 30) return;
+    _lastSavedProgressSec = sec;
+    widget.onProgressSeconds?.call(sec.toDouble());
   }
 
   void _emitPlaybackInfo() {
@@ -587,15 +600,11 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   @override
   void dispose() {
     _hideTimer?.cancel();
-    _saveTimer?.cancel();
     _clockTimer?.cancel();
     _seekDebounceTimer?.cancel();
     _anime4kResizeTimer?.cancel();
     _controller.rect.removeListener(_onControllerRectChanged);
-    final finalSec = _position.inSeconds.toDouble();
-    if (finalSec > 0) {
-      widget.onProgressSeconds?.call(finalSec);
-    }
+    _maybeEmitProgress(force: true, overrideSec: _queuedSeekSeconds);
     for (final s in _subs) {
       s.cancel();
     }
@@ -650,6 +659,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       if (!mounted || queued == null) return;
       setState(() => _scrubSeconds = null);
       await _player.seek(Duration(seconds: queued));
+      _maybeEmitProgress(force: true, overrideSec: queued);
     });
   }
 
@@ -1180,7 +1190,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                               _seekDebounceTimer?.cancel();
                               _queuedSeekSeconds = null;
                               setState(() => _scrubSeconds = null);
-                              await _player.seek(Duration(seconds: v.round()));
+                              final targetSec = v.round();
+                              await _player.seek(Duration(seconds: targetSec));
+                              _maybeEmitProgress(force: true, overrideSec: targetSec);
                               _scheduleHideControls();
                             },
                           ),

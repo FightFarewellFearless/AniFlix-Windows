@@ -25,15 +25,17 @@ class HistoryControl {
     late final String thumbnailUrl;
 
     if (targetData is NovelReading && isNovel == true) {
-      title = targetData.title;
+      title = targetData.title.trim();
       episode = targetData.chapter;
       thumbnailUrl = targetData.thumbnailUrl;
-    } else if (targetData is ComicsReading && isComics == true && targetData.releaseDate == null) {
-      title = targetData.title;
+    } else if (targetData is ComicsReading &&
+        isComics == true &&
+        targetData.releaseDate == null) {
+      title = targetData.title.trim();
       episode = (link.contains('softkomik') ? 'Chapter ' : '') + targetData.chapter;
       thumbnailUrl = targetData.thumbnailUrl;
     } else if (targetData is FilmDetailStream) {
-      title = targetData.title;
+      title = targetData.title.trim();
       episode = targetData.episode != null
           ? 'Season ${targetData.season} Episode ${targetData.episode}'
           : null;
@@ -56,23 +58,24 @@ class HistoryControl {
       final keyword = (isComics == true) ? 'chapter' : 'episode';
       final episodeIndex = rawTitle.toLowerCase().lastIndexOf(keyword);
       episode = episodeIndex < 0 ? null : rawTitle.substring(episodeIndex).trim();
-      title = (episodeIndex >= 0 ? rawTitle.substring(0, episodeIndex) : rawTitle).trim();
+      title =
+          (episodeIndex >= 0 ? rawTitle.substring(0, episodeIndex) : rawTitle).trim();
     }
 
+    final bool novelFlag = isNovel == true;
+    final bool comicsFlag = !novelFlag && isComics == true;
+    final bool movieFlag = !novelFlag && !comicsFlag && isMovie == true;
+
     final db = DatabaseManager.instance;
-    final dataKey =
-        'historyItem:$title:${isComics ?? false}:${isMovie ?? false}:${isNovel ?? false}';
-    final legacyDataKey =
-        'historyItem:$title:${isComics ?? false}:${isMovie ?? false}';
+    final dataKey = 'historyItem:$title:$comicsFlag:$movieFlag:$novelFlag';
+    final legacyDataKey = 'historyItem:$title:$comicsFlag:$movieFlag';
 
     String? existing = await db.get(dataKey);
-    bool hasMigrated = false;
 
-    if (existing == null && isNovel != true) {
+    if (existing == null && !novelFlag) {
       final legacyExist = await db.get(legacyDataKey);
       if (legacyExist != null) {
         existing = legacyExist;
-        hasMigrated = true;
         await db.delete(legacyDataKey);
       }
     }
@@ -80,27 +83,6 @@ class HistoryControl {
     final existingItem = existing != null
         ? HistoryItem.fromJson(jsonDecode(existing) as Map<String, dynamic>)
         : null;
-
-    if (existing == null || hasMigrated || !skipUpdateDate) {
-      final orderRaw = (await db.get('historyKeyCollectionsOrder')) ?? '[]';
-      final List<String> keyOrder =
-          (jsonDecode(orderRaw) as List<dynamic>).map((e) => e.toString()).toList();
-
-      if (hasMigrated) {
-        keyOrder.remove(legacyDataKey);
-      }
-
-      if (existing == null || hasMigrated) {
-        if (!keyOrder.contains(dataKey)) {
-          keyOrder.insert(0, dataKey);
-        }
-      } else if (!skipUpdateDate) {
-        keyOrder.remove(dataKey);
-        keyOrder.insert(0, dataKey);
-      }
-
-      await db.set('historyKeyCollectionsOrder', jsonEncode(keyOrder));
-    }
 
     final updated = HistoryItem(
       title: title,
@@ -110,17 +92,20 @@ class HistoryControl {
       date: skipUpdateDate
           ? (existingItem?.date ?? DateTime.now().millisecondsSinceEpoch)
           : DateTime.now().millisecondsSinceEpoch,
-      isMovie: isMovie,
-      isComics: isComics,
-      isNovel: isNovel,
+      isMovie: novelFlag || comicsFlag ? false : (movieFlag ? true : null),
+      isComics: novelFlag ? false : (comicsFlag ? true : null),
+      isNovel: novelFlag ? true : null,
       resolution: additionalData?.resolution ?? existingItem?.resolution,
       lastDuration: additionalData?.lastDuration ?? existingItem?.lastDuration,
     );
 
+    // DatabaseManager maintains `historyKeys` in memory sorted by `date` and skips
+    // no-op writes, so only this single ~300-byte entry is ever written to SQLite WAL.
     await db.set(dataKey, jsonEncode(updated.toJson()));
   }
 
-  /// Port of `src/utils/setFilmStreamHistory.ts`.
+  /// Port of `src/utils/setFilmStreamHistory.ts` (called on initial stream open,
+  /// NOT on periodic playback progress updates).
   static Future<String?> setFilmStreamHistory(
     String link,
     FilmDetailStream data, {

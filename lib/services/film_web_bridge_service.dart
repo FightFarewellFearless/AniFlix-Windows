@@ -30,12 +30,14 @@ class FilmWebBridgeService extends ChangeNotifier {
   FilmWebBridgeService._();
 
   static const String originUrl = 'https://z4.idlixku.com/';
+  static const Duration _idleShutdownDelay = Duration(minutes: 2);
 
   bool _shouldBoot = false;
   bool _isReady = false;
   bool _hasChallengeOnOrigin = false;
   int _nextReqId = 1;
   int _reloadVersion = 0;
+  Timer? _idleTimer;
 
   String browserUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0';
@@ -53,6 +55,28 @@ class FilmWebBridgeService extends ChangeNotifier {
 
   void registerExecutor(Future<void> Function(String script)? executor) {
     _scriptExecutor = executor;
+    if (executor == null) {
+      _idleTimer?.cancel();
+      _idleTimer = null;
+    }
+  }
+
+  void _touchActivity() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+  }
+
+  void _scheduleIdleShutdown() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    if (!_shouldBoot || _pending.isNotEmpty) return;
+    _idleTimer = Timer(_idleShutdownDelay, () {
+      if (_pending.isNotEmpty || !_shouldBoot) return;
+      _shouldBoot = false;
+      _isReady = false;
+      _readyCompleter = null;
+      notifyListeners();
+    });
   }
 
   void registerCookieReader(Future<String?> Function(String url)? reader) {
@@ -93,12 +117,17 @@ class FilmWebBridgeService extends ChangeNotifier {
         return out;
       }
     } catch (_) {}
+    _scheduleIdleShutdown();
     return const {};
   }
 
   Future<void> setCookie(Map<String, dynamic> params) async {
     await ensureReady();
-    await _cookieSetter?.call(params);
+    try {
+      await _cookieSetter?.call(params);
+    } finally {
+      _scheduleIdleShutdown();
+    }
   }
 
   Future<void> deleteCookie({
@@ -106,7 +135,11 @@ class FilmWebBridgeService extends ChangeNotifier {
     String url = originUrl,
   }) async {
     await ensureReady();
-    await _cookieDeleter?.call({'name': name, 'url': url});
+    try {
+      await _cookieDeleter?.call({'name': name, 'url': url});
+    } finally {
+      _scheduleIdleShutdown();
+    }
   }
 
   Future<String?> refreshDidCookie({String url = originUrl}) async {
@@ -197,6 +230,7 @@ class FilmWebBridgeService extends ChangeNotifier {
   }
 
   Future<void> ensureReady() async {
+    _touchActivity();
     if (_isReady && _scriptExecutor != null) return;
     _readyCompleter ??= Completer<void>();
     if (!_shouldBoot) {
@@ -210,6 +244,7 @@ class FilmWebBridgeService extends ChangeNotifier {
   }
 
   Future<void> reloadOrigin() async {
+    _touchActivity();
     _isReady = false;
     _hasChallengeOnOrigin = false;
     _readyCompleter = Completer<void>();
@@ -219,6 +254,7 @@ class FilmWebBridgeService extends ChangeNotifier {
     try {
       await _readyCompleter!.future.timeout(const Duration(seconds: 15));
     } catch (_) {}
+    _scheduleIdleShutdown();
   }
 
   Future<FilmBridgeResponse> fetch(
@@ -273,6 +309,7 @@ class FilmWebBridgeService extends ChangeNotifier {
       return await completer.future.timeout(timeout);
     } finally {
       _pending.remove(reqId);
+      _scheduleIdleShutdown();
     }
   }
 }

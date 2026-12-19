@@ -1,10 +1,31 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+class CbzMemoryPage {
+  final String name;
+  final Uint8List bytes;
+
+  const CbzMemoryPage({
+    required this.name,
+    required this.bytes,
+  });
+}
+
 class CbzService {
+  static bool _isSupportedImageName(String name) {
+    final lower = name.toLowerCase();
+    return lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.bmp');
+  }
+
   static Future<Directory> getCbzDir() async {
     final temp = await getTemporaryDirectory();
     return Directory(p.join(temp.path, 'aniflix_cbz'));
@@ -17,38 +38,47 @@ class CbzService {
     }
   }
 
-  /// Extracts a `.cbz` archive into a clean temp folder and returns sorted image paths.
+  /// Decodes a `.cbz` archive directly into memory without extracting image files
+  /// to `%TEMP%\aniflix_cbz`, avoiding unnecessary SSD writes.
+  static Future<List<CbzMemoryPage>> readCbzInMemory(String filePath) async {
+    final bytes = await File(filePath).readAsBytes();
+    final archive = ZipDecoder().decodeBytes(bytes);
+
+    final pages = <CbzMemoryPage>[];
+    for (final file in archive) {
+      if (!file.isFile || !_isSupportedImageName(file.name)) continue;
+      final safeRel = file.name
+          .replaceAll('\\', '/')
+          .split('/')
+          .where((s) => s != '..')
+          .join('_');
+      pages.add(
+        CbzMemoryPage(
+          name: safeRel,
+          bytes: file.content,
+        ),
+      );
+    }
+
+    pages.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return pages;
+  }
+
+  /// Legacy disk-based extractor preserved for external callers if needed.
   static Future<List<String>> extractCbz(String filePath) async {
     await cleanCbzDir();
     final dir = await getCbzDir();
     await dir.create(recursive: true);
 
-    final bytes = await File(filePath).readAsBytes();
-    final archive = ZipDecoder().decodeBytes(bytes);
-
-    final List<String> imageFiles = [];
-    for (final file in archive) {
-      if (!file.isFile) continue;
-      final lower = file.name.toLowerCase();
-      if (!(lower.endsWith('.jpg') ||
-          lower.endsWith('.jpeg') ||
-          lower.endsWith('.png') ||
-          lower.endsWith('.webp') ||
-          lower.endsWith('.gif') ||
-          lower.endsWith('.bmp'))) {
-        continue;
-      }
-
-      // Flatten relative path safely inside dir.
-      final safeRel = file.name.replaceAll('\\', '/').split('/').where((s) => s != '..').join('_');
-      final outPath = p.join(dir.path, safeRel);
+    final pages = await readCbzInMemory(filePath);
+    final imageFiles = <String>[];
+    for (final page in pages) {
+      final outPath = p.join(dir.path, page.name);
       final outFile = File(outPath);
       await outFile.parent.create(recursive: true);
-      await outFile.writeAsBytes(file.content as List<int>);
+      await outFile.writeAsBytes(page.bytes);
       imageFiles.add(outPath);
     }
-
-    imageFiles.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     return imageFiles;
   }
 }

@@ -8,7 +8,6 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
-import '../../../models/history.dart';
 import '../../../services/database_manager.dart';
 import '../../../services/video_upscale_service.dart';
 import '../../../state/app_overlays.dart';
@@ -42,7 +41,8 @@ class _SettingScreenState extends State<SettingScreen> {
 
   void _loadValues() {
     final db = DatabaseManager.instance;
-    _audioMixingMode = db.getSync('audioMixingMode') ?? 'auto';
+    _audioMixingMode =
+        DatabaseManager.normalizeAudioMixingMode(db.getSync('audioMixingMode'));
     _enableBatteryTimeInfo = db.getSync('enableBatteryTimeInfo') == 'true';
     _enableNowPlaying = db.getSync('enableNowPlayingNotification') == 'true';
     _videoUpscalerMode = db.getSync('videoUpscalerMode') ?? 'off';
@@ -84,14 +84,13 @@ class _SettingScreenState extends State<SettingScreen> {
   Future<void> _backupData() async {
     setState(() => _busy = true);
     try {
-      final data = await DatabaseManager.instance.getDataForBackup();
-      final jsonStr = jsonEncode(data);
-      final encoded = base64Encode(utf8.encode(jsonStr));
+      final encoded = await DatabaseManager.instance.exportBackupBase64();
 
       final now = DateTime.now();
       final stamp =
-          '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
-      final defaultFileName = 'aniflix_backup_$stamp.aniflix.txt';
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}_'
+          '${now.hour.toString().padLeft(2, '0')}-${now.minute.toString().padLeft(2, '0')}-${now.second.toString().padLeft(2, '0')}';
+      final defaultFileName = 'AniFlix_backup_$stamp.aniflix.txt';
 
       final savedUri = await FilePicker.saveFile(
         dialogTitle: 'Simpan Backup AniFlix',
@@ -127,42 +126,9 @@ class _SettingScreenState extends State<SettingScreen> {
         return;
       }
 
-      final raw = (await File(filePath).readAsString()).trim();
-      final decodedJson = utf8.decode(base64Decode(raw));
-      final Map<String, dynamic> backup =
-          Map<String, dynamic>.from(jsonDecode(decodedJson) as Map);
-
-      final db = DatabaseManager.instance;
-      if (backup['audioMixingMode'] != null) {
-        await db.set('audioMixingMode', backup['audioMixingMode'].toString());
-      }
-      if (backup['colorScheme'] != null) {
-        await db.set('colorScheme', backup['colorScheme'].toString());
-      }
-      if (backup['enableBatteryTimeInfo'] != null) {
-        await db.set(
-          'enableBatteryTimeInfo',
-          backup['enableBatteryTimeInfo'].toString(),
-        );
-      }
-      if (backup['enableNowPlayingNotification'] != null) {
-        await db.set(
-          'enableNowPlayingNotification',
-          backup['enableNowPlayingNotification'].toString(),
-        );
-      }
-      if (backup['searchHistory'] != null) {
-        await db.set('searchHistory', backup['searchHistory'].toString());
-      }
-      if (backup['watchLater'] != null) {
-        await db.set('watchLater', backup['watchLater'].toString());
-      }
-      if (backup['history'] != null) {
-        final historyList = (jsonDecode(backup['history'].toString()) as List<dynamic>)
-            .map((e) => HistoryItem.fromJson(Map<String, dynamic>.from(e as Map)))
-            .toList();
-        await db.migrateOldHistory(historyList);
-      }
+      final raw = await File(filePath).readAsString();
+      final backup = DatabaseManager.decodeBackupContent(raw);
+      await DatabaseManager.instance.restoreFromBackupMap(backup);
 
       if (mounted) {
         context.read<ThemeState>().loadFromDatabase();
@@ -182,8 +148,7 @@ class _SettingScreenState extends State<SettingScreen> {
   Future<void> _exportQuickToDownloads() async {
     setState(() => _busy = true);
     try {
-      final data = await DatabaseManager.instance.getDataForBackup();
-      final encoded = base64Encode(utf8.encode(jsonEncode(data)));
+      final encoded = await DatabaseManager.instance.exportBackupBase64();
       final dir = (await getDownloadsDirectory()) ?? await getApplicationDocumentsDirectory();
       final file = File(p.join(dir.path, 'aniflix_backup.aniflix.txt'));
       await file.writeAsString(encoded, flush: true);
@@ -204,13 +169,7 @@ class _SettingScreenState extends State<SettingScreen> {
         AppDialogButton(
           text: 'Hapus',
           onPress: () async {
-            final db = DatabaseManager.instance;
-            final orderRaw = (await db.get('historyKeyCollectionsOrder')) ?? '[]';
-            final keys = (jsonDecode(orderRaw) as List<dynamic>).map((e) => e.toString());
-            for (final k in keys) {
-              await db.delete(k);
-            }
-            await db.set('historyKeyCollectionsOrder', '[]');
+            await DatabaseManager.instance.clearAllHistory();
             DialogManager.showToast('Riwayat dihapus');
           },
         ),
@@ -324,8 +283,15 @@ class _SettingScreenState extends State<SettingScreen> {
                             underline: const SizedBox.shrink(),
                             items: const [
                               DropdownMenuItem(value: 'auto', child: Text('Otomatis')),
-                              DropdownMenuItem(value: 'mix', child: Text('Mix with others')),
-                              DropdownMenuItem(value: 'duck', child: Text('Duck others')),
+                              DropdownMenuItem(value: 'doNotMix', child: Text('Mute Lain')),
+                              DropdownMenuItem(
+                                value: 'mixWithOthers',
+                                child: Text('Campur (Mix with others)'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'duckOthers',
+                                child: Text('Kecilkan Lain (Duck others)'),
+                              ),
                             ],
                             onChanged: (val) async {
                               if (val == null) return;

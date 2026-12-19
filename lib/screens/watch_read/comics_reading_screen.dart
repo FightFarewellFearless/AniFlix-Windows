@@ -50,7 +50,8 @@ class _ComicsReadingScreenState extends State<ComicsReadingScreen> {
   bool _savingCbz = false;
 
   Timer? _autoScrollTimer;
-  Timer? _historySaveTimer;
+  Timer? _saveDebounceTimer;
+  int? _lastSavedPage;
   bool _restored = false;
 
   Map<String, String> get _headers {
@@ -69,17 +70,17 @@ class _ComicsReadingScreenState extends State<ComicsReadingScreen> {
   @override
   void initState() {
     super.initState();
+    _lastSavedPage = widget.historyData?.lastDuration?.round();
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _restoreScroll();
     });
-    _historySaveTimer = Timer.periodic(const Duration(seconds: 4), (_) => _saveProgress());
   }
 
   @override
   void dispose() {
     _autoScrollTimer?.cancel();
-    _historySaveTimer?.cancel();
+    _saveDebounceTimer?.cancel();
     _saveProgress();
     if (_isFullscreen) {
       WindowFullscreenHelper.setFullScreen(false);
@@ -96,6 +97,8 @@ class _ComicsReadingScreenState extends State<ComicsReadingScreen> {
     if ((pct - _scrollProgress).abs() >= 0.01 && mounted) {
       setState(() => _scrollProgress = pct);
     }
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = Timer(const Duration(milliseconds: 1200), _saveProgress);
   }
 
   void _restoreScroll() {
@@ -118,13 +121,16 @@ class _ComicsReadingScreenState extends State<ComicsReadingScreen> {
     if (!_scrollController.hasClients || widget.data.comicImages.isEmpty) return;
     final maxExtent = _scrollController.position.maxScrollExtent;
     final fraction = maxExtent > 0 ? (_scrollController.offset / maxExtent).clamp(0.0, 1.0) : 0.0;
-    final approxPage = fraction * (widget.data.comicImages.length - 1);
+    final pageIndex = (fraction * (widget.data.comicImages.length - 1)).round();
+    if (pageIndex == _lastSavedPage) return;
+    _lastSavedPage = pageIndex;
     HistoryControl.setHistory(
       targetData: widget.data,
       link: widget.link,
       skipUpdateDate: true,
+      isMovie: false,
       isComics: true,
-      additionalData: HistoryAdditionalData(lastDuration: approxPage),
+      additionalData: HistoryAdditionalData(lastDuration: pageIndex.toDouble()),
     );
   }
 

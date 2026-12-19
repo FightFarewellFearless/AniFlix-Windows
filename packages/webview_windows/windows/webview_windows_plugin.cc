@@ -190,8 +190,11 @@ void WebviewWindowsPlugin::CreateWebviewInstance(
   }
 
   if (!webview_host_) {
+    // Cap Chromium HTTP and media disk caches to prevent background SSD churn
+    // while keeping cookies, TLS state, and challenge sessions intact.
     webview_host_ = std::move(WebviewHost::Create(
-        platform_.get(), platform_->GetDefaultDataDirectory()));
+        platform_.get(), platform_->GetDefaultDataDirectory(), std::nullopt,
+        std::string("--disk-cache-size=1 --media-cache-size=1")));
     if (!webview_host_) {
       return result->Error(kErrorCodeEnvironmentCreationFailed);
     }

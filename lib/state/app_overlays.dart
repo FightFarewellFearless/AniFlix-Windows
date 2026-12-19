@@ -238,7 +238,17 @@ class _FilmWebBridgeOverlayState extends State<_FilmWebBridgeOverlay> {
   }
 
   void _onServiceChanged() {
-    if (!_service.shouldBoot) return;
+    if (!_service.shouldBoot) {
+      if (_controller != null && !_initializing) {
+        _service.registerExecutor(null);
+        _service.registerCookieReader(null);
+        _service.registerCookieSetter(null);
+        _service.registerCookieDeleter(null);
+        _disposeWebView();
+      }
+      if (mounted) setState(() {});
+      return;
+    }
     if (_controller == null && !_initializing) {
       _bootWebView();
     } else if (_initialized && _lastReloadVersion != _service.reloadVersion) {
@@ -260,6 +270,7 @@ class _FilmWebBridgeOverlayState extends State<_FilmWebBridgeOverlay> {
       if (mounted) {
         setState(() => _initialized = true);
       }
+      await ctrl.setCacheDisabled(true);
       await ctrl.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
       await ctrl.addScriptToExecuteOnDocumentCreated(_bridgeScript);
 
@@ -436,6 +447,7 @@ class _CfBypassOverlayState extends State<_CfBypassOverlay> {
     try {
       await ctrl.initialize();
       if (mounted) setState(() => _initialized = true);
+      await ctrl.setCacheDisabled(true);
       await ctrl.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
 
       _errSub = ctrl.onLoadError.listen((_) {

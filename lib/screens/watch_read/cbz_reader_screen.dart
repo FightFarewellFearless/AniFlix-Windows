@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -26,7 +24,7 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> {
   final FocusNode _focusNode = FocusNode();
 
   late String _currentPath;
-  List<String> _images = [];
+  List<CbzMemoryPage> _pages = [];
   bool _loading = true;
   String? _error;
 
@@ -57,14 +55,14 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> {
     setState(() {
       _loading = true;
       _error = null;
-      _images = [];
+      _pages = [];
       _currentPage = 0;
     });
     try {
-      final list = await CbzService.extractCbz(path);
+      final list = await CbzService.readCbzInMemory(path);
       if (!mounted) return;
       setState(() {
-        _images = list;
+        _pages = list;
         _loading = false;
       });
     } catch (e) {
@@ -106,7 +104,7 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> {
       return KeyEventResult.handled;
     }
     if (_pageMode) {
-      if (key == LogicalKeyboardKey.arrowRight && _currentPage < _images.length - 1) {
+      if (key == LogicalKeyboardKey.arrowRight && _currentPage < _pages.length - 1) {
         _pageController.nextPage(
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOut,
@@ -185,7 +183,7 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> {
                       style: const TextStyle(color: Colors.redAccent),
                     ),
                   )
-                : _images.isEmpty
+                : _pages.isEmpty
                     ? const Center(
                         child: Text(
                           'Arsip CBZ tidak berisi gambar yang didukung.',
@@ -198,13 +196,14 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> {
                               Expanded(
                                 child: PageView.builder(
                                   controller: _pageController,
-                                  itemCount: _images.length,
+                                  itemCount: _pages.length,
                                   onPageChanged: (i) => setState(() => _currentPage = i),
                                   itemBuilder: (_, idx) => InteractiveViewer(
                                     child: Center(
-                                      child: Image.file(
-                                        File(_images[idx]),
+                                      child: Image.memory(
+                                        _pages[idx].bytes,
                                         fit: BoxFit.contain,
+                                        gaplessPlayback: true,
                                       ),
                                     ),
                                   ),
@@ -229,11 +228,11 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> {
                                       icon: const Icon(Icons.chevron_left, color: Colors.white),
                                     ),
                                     Text(
-                                      'Halaman ${_currentPage + 1} / ${_images.length}',
+                                      'Halaman ${_currentPage + 1} / ${_pages.length}',
                                       style: const TextStyle(color: Colors.white),
                                     ),
                                     IconButton(
-                                      onPressed: _currentPage < _images.length - 1
+                                      onPressed: _currentPage < _pages.length - 1
                                           ? () => _pageController.nextPage(
                                                 duration: const Duration(milliseconds: 200),
                                                 curve: Curves.easeOut,
@@ -251,16 +250,17 @@ class _CbzReaderScreenState extends State<CbzReaderScreen> {
                             thumbVisibility: true,
                             child: ListView.builder(
                               controller: _scrollController,
-                              itemCount: _images.length,
+                              itemCount: _pages.length,
                               itemBuilder: (_, idx) => Center(
                                 child: ConstrainedBox(
                                   constraints: BoxConstraints(
                                     maxWidth: _fitFullWidth ? double.infinity : 860,
                                   ),
-                                  child: Image.file(
-                                    File(_images[idx]),
+                                  child: Image.memory(
+                                    _pages[idx].bytes,
                                     fit: BoxFit.fitWidth,
                                     width: double.infinity,
+                                    gaplessPlayback: true,
                                   ),
                                 ),
                               ),

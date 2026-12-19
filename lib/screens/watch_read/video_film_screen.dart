@@ -397,10 +397,12 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
   }
 
   void _saveProgress(double seconds) {
-    HistoryControl.setFilmStreamHistory(
-      widget.link,
-      widget.data,
-      historyData: HistoryAdditionalData(
+    HistoryControl.setHistory(
+      targetData: widget.data,
+      link: widget.link,
+      skipUpdateDate: true,
+      isMovie: true,
+      additionalData: HistoryAdditionalData(
         lastDuration: seconds,
         resolution: _selectedRes,
       ),
@@ -600,10 +602,12 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
                               onChanged: (val) {
                                 if (val == null) return;
                                 setState(() => _selectedRes = val);
-                                HistoryControl.setFilmStreamHistory(
-                                  widget.link,
-                                  widget.data,
-                                  historyData: HistoryAdditionalData(resolution: val),
+                                HistoryControl.setHistory(
+                                  targetData: widget.data,
+                                  link: widget.link,
+                                  skipUpdateDate: true,
+                                  isMovie: true,
+                                  additionalData: HistoryAdditionalData(resolution: val),
                                 );
                                 DialogManager.showToast('Resolusi diubah ke $val');
                               },

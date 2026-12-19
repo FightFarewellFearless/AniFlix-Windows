@@ -40,20 +40,21 @@ class _NovelReadingScreenState extends State<NovelReadingScreen> {
   bool _isFullscreen = false;
   double _progress = 0;
 
-  Timer? _saveTimer;
+  Timer? _saveDebounceTimer;
+  int? _lastSavedPercent;
   bool _restored = false;
 
   @override
   void initState() {
     super.initState();
+    _lastSavedPercent = widget.historyData?.lastDuration?.round();
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) => _restoreScroll());
-    _saveTimer = Timer.periodic(const Duration(seconds: 4), (_) => _saveProgress());
   }
 
   @override
   void dispose() {
-    _saveTimer?.cancel();
+    _saveDebounceTimer?.cancel();
     _saveProgress();
     if (_isFullscreen) {
       WindowFullscreenHelper.setFullScreen(false);
@@ -70,6 +71,8 @@ class _NovelReadingScreenState extends State<NovelReadingScreen> {
     if ((p - _progress).abs() >= 0.01 && mounted) {
       setState(() => _progress = p);
     }
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = Timer(const Duration(milliseconds: 1200), _saveProgress);
   }
 
   void _restoreScroll() {
@@ -90,13 +93,17 @@ class _NovelReadingScreenState extends State<NovelReadingScreen> {
   void _saveProgress() {
     if (!_scrollController.hasClients) return;
     final max = _scrollController.position.maxScrollExtent;
-    final pct = max > 0 ? (_scrollController.offset / max).clamp(0.0, 1.0) * 100.0 : 0.0;
+    final pct = (max > 0 ? (_scrollController.offset / max).clamp(0.0, 1.0) * 100.0 : 0.0).round();
+    if (pct == _lastSavedPercent) return;
+    _lastSavedPercent = pct;
     HistoryControl.setHistory(
       targetData: widget.data,
       link: widget.link,
       skipUpdateDate: true,
+      isMovie: false,
+      isComics: false,
       isNovel: true,
-      additionalData: HistoryAdditionalData(lastDuration: pct),
+      additionalData: HistoryAdditionalData(lastDuration: pct.toDouble()),
     );
   }
 

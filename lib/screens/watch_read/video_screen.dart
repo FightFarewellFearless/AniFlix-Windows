@@ -151,6 +151,8 @@ class _VideoScreenState extends State<VideoScreen> {
     try {
       if (!_webviewReady) {
         await _webviewController.initialize();
+        await _webviewController.setCacheDisabled(true);
+        await _webviewController.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
         _webviewReady = true;
       }
       await _webviewController.loadUrl(url);
@@ -225,6 +227,9 @@ class _VideoScreenState extends State<VideoScreen> {
 
       if (_streamingType == 'embed' && _streamingLink.isNotEmpty) {
         await _loadEmbed(_streamingLink);
+      } else if (_streamingType == 'raw' && _webviewReady) {
+        // Unload any previous embed iframe so it stops buffering or running scripts in the background.
+        await _webviewController.loadUrl('about:blank');
       }
       if (mounted) setState(() => _loadingResolution = false);
     } catch (e) {
@@ -242,7 +247,7 @@ class _VideoScreenState extends State<VideoScreen> {
         lastDuration: seconds,
         resolution: _resolution,
       ),
-      isMovie: widget.isMovie,
+      isMovie: widget.isMovie ? true : null,
     );
   }
 

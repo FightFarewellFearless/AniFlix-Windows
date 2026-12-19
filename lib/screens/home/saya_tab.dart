@@ -111,12 +111,7 @@ class _HistoryViewState extends State<_HistoryView> {
   }
 
   Future<void> _deleteHistory(String key) async {
-    final db = DatabaseManager.instance;
-    final raw = db.getSync('historyKeyCollectionsOrder') ?? '[]';
-    final order = (jsonDecode(raw) as List<dynamic>).map((e) => e.toString()).toList();
-    order.remove(key);
-    await db.set('historyKeyCollectionsOrder', jsonEncode(order));
-    await db.delete(key);
+    await DatabaseManager.instance.delete(key);
   }
 
   String _formatDuration(double seconds) {
@@ -148,8 +143,7 @@ class _HistoryViewState extends State<_HistoryView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final db = DatabaseManager.instance;
-    final rawOrder = db.getSync('historyKeyCollectionsOrder') ?? '[]';
-    final keys = (jsonDecode(rawOrder) as List<dynamic>).map((e) => e.toString()).toList();
+    final keys = db.historyKeys;
     final kw = _filterCtrl.text.trim().toLowerCase();
     final filteredKeys = kw.isEmpty
         ? keys
