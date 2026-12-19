@@ -1,3 +1,6 @@
+# v0.1.1 - (19-Desember-2026)
+## Diperbaiki
+- Display version
 # v0.1.0 - (19-Desember-2026)
 Selamat datang di rilis perdana **AniFlix untuk Windows**! Versi ini dibangun khusus untuk pengalaman desktop Windows (64-bit) yang cepat, nyaman, dan lengkap.
 ## ✨ Yang Baru & Fitur Utama
