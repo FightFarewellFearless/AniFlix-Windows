@@ -142,6 +142,17 @@ flutter build windows --release
 ```
 Wait for the build to complete. If successful, you can find the executable in `build\windows\x64\runner\Release` (`aniflix.exe`). Keep the entire folder contents together when moving the app to another PC.
 
+## Optional App Config
+
+To enable the Discord error report webhook or the Softkomik session auth cookie (`tokkey`), copy `config/aniflix_config.example.json` to `config/aniflix_config.json` (gitignored), fill in the values you need, and pass `--dart-define-from-file=config/aniflix_config.json`:
+```bash
+flutter run -d windows --dart-define-from-file=config/aniflix_config.json
+flutter build windows --release --dart-define-from-file=config/aniflix_config.json
+```
+Without that file, the app still builds and runs normally with those optional features disabled. `scripts/build_release.ps1` automatically loads `config\aniflix_config.json` when present.
+
+For GitHub Actions releases (`.github/workflows/release-windows.yml`), configure `WEBHOOK_REPORT_ERROR` and `COMICS1_AUTH` under **Settings → Secrets and variables → Actions** (both are optional).
+
 # LICENSE
 
 Copyright (c) 2026 FightFarewellFearless

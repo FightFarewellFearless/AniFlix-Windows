@@ -1,9 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import '../../constants/app_config.dart';
 import '../../state/app_overlays.dart';
 import '../connect_screen.dart';
 
@@ -19,10 +19,8 @@ class ErrorScreen extends StatelessWidget {
 
   Future<void> _reportToDev(BuildContext context) async {
     try {
-      final configRaw = await rootBundle.loadString('assets/aniflixConfig.json');
-      final config = jsonDecode(configRaw) as Map<String, dynamic>;
-      final webhook = config['WEBHOOK_REPORT_ERROR'] as String?;
-      if (webhook == null || webhook.isEmpty) {
+      final webhook = AppConfig.webhookReportError.trim();
+      if (webhook.isEmpty) {
         DialogManager.showToast('Webhook error tidak dikonfigurasi');
         return;
       }

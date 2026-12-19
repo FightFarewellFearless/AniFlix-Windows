@@ -49,7 +49,27 @@ jobs:
           flutter test
 
       - name: Build Windows release
-        run: flutter build windows --release
+        shell: powershell
+        env:
+          WEBHOOK_REPORT_ERROR: ${{ secrets.WEBHOOK_REPORT_ERROR }}
+          COMICS1_AUTH: ${{ secrets.COMICS1_AUTH }}
+        run: |
+          $cfg = [ordered]@{
+            WEBHOOK_REPORT_ERROR = "$env:WEBHOOK_REPORT_ERROR"
+            COMICS1_AUTH = "$env:COMICS1_AUTH"
+          }
+          $cfgPath = Join-Path $env:RUNNER_TEMP 'aniflix_config.json'
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $json = $cfg | ConvertTo-Json -Compress
+          [System.IO.File]::WriteAllText($cfgPath, $json, $utf8NoBom)
+          try {
+            flutter build windows --release "--dart-define-from-file=$cfgPath"
+            if ($LASTEXITCODE -ne 0) {
+              throw "flutter build windows --release failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Remove-Item -Path $cfgPath -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Package portable ZIP & Inno Setup EXE
         shell: powershell

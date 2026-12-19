@@ -21,7 +21,15 @@ try {
     Write-Host "Building Flutter Windows release for $tag..."
     flutter pub get
     if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed" }
-    flutter build windows --release
+    $buildArgs = @('build', 'windows', '--release')
+    $configPath = Join-Path $repoRoot 'config\aniflix_config.json'
+    if (Test-Path $configPath) {
+      Write-Host "Using config from config\aniflix_config.json"
+      $buildArgs += "--dart-define-from-file=$configPath"
+    } else {
+      Write-Warning 'config\aniflix_config.json not found. Building without optional config defines.'
+    }
+    & flutter @buildArgs
     if ($LASTEXITCODE -ne 0) { throw "flutter build windows --release failed" }
   }
 

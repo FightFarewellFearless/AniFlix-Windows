@@ -44,3 +44,8 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local secrets / runtime config (use --dart-define-from-file)
+/config/aniflix_config.json
+aniflixConfig.json
+/assets/aniflixConfig.json

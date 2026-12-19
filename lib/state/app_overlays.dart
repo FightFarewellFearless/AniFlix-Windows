@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:webview_windows/webview_windows.dart';
 
+import '../constants/app_config.dart';
 import '../scrapers/anime_movie_scraper.dart';
 import '../scrapers/comics1_scraper.dart';
 import '../scrapers/film_scraper.dart';
@@ -1282,6 +1283,14 @@ class _Comics1SessionFetcherOverlayState extends State<_Comics1SessionFetcherOve
       _errSub = ctrl.onLoadError.listen((_) {
         _service.rejectAll(Exception('Gagal mempersiapkan data untuk komik'));
       });
+
+      final authCookie =
+          AppConfig.buildComics1AuthCookieParams(Comics1Scraper.baseUrl);
+      if (authCookie != null) {
+        try {
+          await ctrl.setCookie(authCookie);
+        } catch (_) {}
+      }
 
       await ctrl.loadUrl('${Comics1Scraper.baseUrl}/komik/update');
       if (mounted) setState(() => _initialized = true);
