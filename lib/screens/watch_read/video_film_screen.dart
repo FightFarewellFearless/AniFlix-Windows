@@ -570,7 +570,7 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
                       children: [
                         Text(
                           d.episode != null
-                              ? '${d.title} — Season ${d.season} Episode ${d.episode}'
+                              ? '${d.title} - Season ${d.season} Episode ${d.episode}'
                               : d.title,
                           style: theme.textTheme.titleLarge?.copyWith(
                             fontWeight: FontWeight.bold,
@@ -873,6 +873,7 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
                               ('Durasi Video', _formatDuration(info.duration)),
                             if (info != null && info.buffer > Duration.zero)
                               ('Buffer', _formatDuration(info.buffer)),
+                            if (info != null) ('Upscaler', info.upscalerLabel),
                             (
                               'Server Streaming',
                               _serverMode == FilmServerMode.server

@@ -2,17 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
+import '../constants/app_info.dart';
 import '../services/cbz_service.dart';
 import '../services/database_manager.dart';
-import '../services/device_user_agent.dart';
+import '../services/update_service.dart';
 import '../services/video_upscale_service.dart';
-import '../state/app_overlays.dart';
 import '../state/theme_state.dart';
 import '../widgets/social_buttons.dart';
 import 'attention/failed_to_connect_screen.dart';
@@ -30,10 +28,8 @@ class ConnectScreen extends StatefulWidget {
 }
 
 class _ConnectScreenState extends State<ConnectScreen> {
-  static const String appVersion = 'v2.2.0 Desktop Beta';
-  static const String otaJsVersion = '0';
-  // Temporarily disable startup version check; flip to true to re-enable.
-  static const bool _enableVersionCheck = false;
+  static const String appVersion = AppInfo.displayVersion;
+  static const bool _enableVersionCheck = true;
 
   bool _dbReady = false;
   bool _versionChecked = false;
@@ -106,32 +102,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
       return;
     }
 
-    Map<String, dynamic>? release;
-    try {
-      final res = await http
-          .get(
-            Uri.parse(
-              'https://api.github.com/repos/FightFarewellFearless/AniFlix/releases?per_page=1',
-            ),
-            headers: {'User-Agent': deviceUserAgent},
-          )
-          .timeout(const Duration(seconds: 5));
-
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
-        if (decoded is List && decoded.isNotEmpty) {
-          release = Map<String, dynamic>.from(decoded[0] as Map);
-        }
-      }
-    } catch (_) {
-      if (mounted) {
-        DialogManager.showToast('Error saat mengecek versi');
-      }
-    }
+    final updateInfo = await UpdateService.instance.checkForUpdate();
 
     if (_cancelled || !mounted) return;
 
-    if (kDebugMode || release == null || release['tag_name'] == appVersion) {
+    if (updateInfo == null) {
       setState(() => _versionChecked = true);
       await Future<void>.delayed(const Duration(milliseconds: 250));
       if (!mounted) return;
@@ -141,25 +116,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
       return;
     }
 
-    final assets = release['assets'] as List<dynamic>? ?? const [];
-    final downloadUrl = assets.isNotEmpty
-        ? ((assets[0] as Map<String, dynamic>)['browser_download_url'] as String? ?? '')
-        : '';
-    // On Windows desktop, only prompt NeedUpdateScreen when a Windows/non-APK asset exists or let user skip.
-    if (downloadUrl.endsWith('.apk')) {
-      setState(() => _versionChecked = true);
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
-      );
-      return;
-    }
-
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) => NeedUpdateScreen(
-          latestVersion: (release!['tag_name'] as String?) ?? '',
-          changelog: (release['body'] as String?) ?? '',
-          downloadUrl: downloadUrl,
+          updateInfo: updateInfo,
+          fromStartup: true,
         ),
       ),
     );
@@ -231,7 +192,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                         ),
                         if (_quoteBy.isNotEmpty)
                           Text(
-                            '— $_quoteBy',
+                            '- $_quoteBy',
                             textAlign: TextAlign.right,
                             style: TextStyle(
                               fontSize: 14,
@@ -289,7 +250,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  '$appVersion-Win_$otaJsVersion',
+                  appVersion,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),

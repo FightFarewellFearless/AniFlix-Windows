@@ -1035,7 +1035,7 @@ class _MarqueeQuoteBarState extends State<_MarqueeQuoteBar>
       final raw = await rootBundle.loadString('assets/runningText.json');
       final list = jsonDecode(raw) as List<dynamic>;
       final parsed = list
-          .map((e) => '"${e['quote']}" — ${e['by']}')
+          .map((e) => '"${e['quote']}" - ${e['by']}')
           .where((s) => s.isNotEmpty)
           .toList();
       if (parsed.isNotEmpty && mounted) {

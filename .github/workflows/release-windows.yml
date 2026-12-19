@@ -1,0 +1,100 @@
+name: Build & Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag & version
+        id: meta
+        shell: powershell
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          $cleanVer = $tag.TrimStart('v', 'V') -replace '[-+].*$', ''
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$cleanVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run analyzer & tests
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build Windows release
+        run: flutter build windows --release
+
+      - name: Package portable ZIP & Inno Setup EXE
+        shell: powershell
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $releaseDir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path "$releaseDir\aniflix.exe")) {
+            throw "Release executable not found at $releaseDir\aniflix.exe"
+          }
+
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+
+          $zipPath = "dist\AniFlix-Windows-$tag-portable.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\iscc.exe"
+            if (Test-Path $defaultIscc) {
+              $iscc = $defaultIscc
+            }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (iscc.exe) not found on runner."
+          }
+
+          & $iscc "/DAppVersion=$ver" "/DOutputFilename=AniFlix-Windows-$tag-setup" "installer\aniflix_setup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup failed with exit code $LASTEXITCODE"
+          }
+
+          $lines = Get-ChildItem -Path "dist" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllLines((Resolve-Path "dist").Path + "\SHA256SUMS.txt", $lines, $utf8NoBom)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: AniFlix Windows ${{ steps.meta.outputs.tag }}
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}

@@ -4,6 +4,8 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../constants/app_info.dart';
+
 class ChangelogScreen extends StatefulWidget {
   const ChangelogScreen({super.key});
 
@@ -24,24 +26,26 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    try {
-      final res = await http
-          .get(
-            Uri.parse(
-              'https://raw.githubusercontent.com/FightFarewellFearless/AniFlix/refs/heads/master/CHANGELOG.md',
-            ),
-          )
-          .timeout(const Duration(seconds: 8));
-      if (res.statusCode == 200 && res.body.trim().isNotEmpty) {
-        if (!mounted) return;
-        setState(() {
-          _markdown = res.body;
-          _fromOnline = true;
-          _loading = false;
-        });
-        return;
-      }
-    } catch (_) {}
+    for (final branch in const ['main', 'master']) {
+      try {
+        final res = await http
+            .get(
+              Uri.parse(
+                'https://raw.githubusercontent.com/${AppInfo.githubOwner}/${AppInfo.githubRepo}/refs/heads/$branch/CHANGELOG.md',
+              ),
+            )
+            .timeout(const Duration(seconds: 8));
+        if (res.statusCode == 200 && res.body.trim().isNotEmpty) {
+          if (!mounted) return;
+          setState(() {
+            _markdown = res.body;
+            _fromOnline = true;
+            _loading = false;
+          });
+          return;
+        }
+      } catch (_) {}
+    }
 
     final local = await rootBundle.loadString('assets/CHANGELOG.md');
     if (!mounted) return;

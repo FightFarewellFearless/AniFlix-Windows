@@ -359,7 +359,7 @@ class _SettingScreenState extends State<SettingScreen> {
                               ? const Text('Mendeteksi GPU...')
                               : Text(
                                   'GPU Aktif: ${(_gpuInfo?.primaryAdapterName ?? '').isEmpty ? 'Tidak diketahui' : _gpuInfo!.primaryAdapterName}\n'
-                                  '${(_gpuInfo?.hasNvidiaRtx ?? false) ? 'NVIDIA RTX Terdeteksi: ${_gpuInfo!.rtxAdapterName}' : 'GPU NVIDIA RTX tidak terdeteksi — VSR dinonaktifkan'}',
+                                  '${(_gpuInfo?.hasNvidiaRtx ?? false) ? 'NVIDIA RTX Terdeteksi: ${_gpuInfo!.rtxAdapterName}' : 'GPU NVIDIA RTX tidak terdeteksi - VSR dinonaktifkan'}',
                                 ),
                           isThreeLine: !_loadingGpu,
                         ),

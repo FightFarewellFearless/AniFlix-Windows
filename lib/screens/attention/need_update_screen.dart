@@ -1,25 +1,20 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:http/http.dart' as http;
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../constants/app_info.dart';
+import '../../services/update_service.dart';
 import '../../state/app_overlays.dart';
 import '../home_screen.dart';
 
 class NeedUpdateScreen extends StatefulWidget {
-  final String latestVersion;
-  final String changelog;
-  final String downloadUrl;
+  final UpdateInfo updateInfo;
+  final bool fromStartup;
 
   const NeedUpdateScreen({
     super.key,
-    required this.latestVersion,
-    required this.changelog,
-    required this.downloadUrl,
+    required this.updateInfo,
+    this.fromStartup = true,
   });
 
   @override
@@ -29,15 +24,16 @@ class NeedUpdateScreen extends StatefulWidget {
 class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
   bool _isDownloading = false;
   bool _downloaded = false;
+  bool _isApplying = false;
   double _progress = 0;
   String _netSpeed = '0 MB/s';
   double _totalMb = 0;
   String? _downloadedPath;
 
   Future<void> _downloadUpdate() async {
-    if (widget.downloadUrl.isEmpty || widget.downloadUrl.endsWith('.apk')) {
+    if (widget.updateInfo.downloadUrl.isEmpty) {
       await launchUrl(
-        Uri.parse('https://github.com/FightFarewellFearless/AniFlix/releases/latest'),
+        Uri.parse(widget.updateInfo.releasePageUrl),
         mode: LaunchMode.externalApplication,
       );
       return;
@@ -47,66 +43,59 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
       _isDownloading = true;
       _downloaded = false;
       _progress = 0;
+      _netSpeed = 'Menghubungkan...';
+      _totalMb = widget.updateInfo.sizeMb;
     });
 
-    final client = http.Client();
-    IOSink? sink;
     try {
-      final downloadsDir =
-          await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
-      final fileName = Uri.parse(widget.downloadUrl).pathSegments.last;
-      final outPath = p.join(downloadsDir.path, fileName);
+      final outPath = await UpdateService.instance.downloadUpdate(
+        widget.updateInfo,
+        onProgress: (progress, speedText, totalMb) {
+          if (!mounted) return;
+          setState(() {
+            _progress = progress;
+            _netSpeed = speedText;
+            if (totalMb > 0) _totalMb = totalMb;
+          });
+        },
+      );
 
-      final req = http.Request('GET', Uri.parse(widget.downloadUrl));
-      final streamed = await client.send(req);
-      final total = streamed.contentLength ?? 0;
-      int received = 0;
-      int lastBytes = 0;
-      DateTime lastTime = DateTime.now();
-
-      sink = File(outPath).openWrite();
-      await for (final chunk in streamed.stream) {
-        sink.add(chunk);
-        received += chunk.length;
-        final now = DateTime.now();
-        final diffSec = now.difference(lastTime).inMilliseconds / 1000.0;
-        if (diffSec >= 0.3) {
-          final speedMb = ((received - lastBytes) / 1024 / 1024) / diffSec;
-          lastBytes = received;
-          lastTime = now;
-          if (mounted) {
-            setState(() {
-              _netSpeed = '${speedMb.toStringAsFixed(2)} MB/s';
-              _totalMb = total / 1024 / 1024;
-              _progress = total > 0 ? (received / total).clamp(0.0, 1.0) : 0;
-            });
-          }
-        }
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-
-      if (mounted) {
-        setState(() {
-          _isDownloading = false;
-          _downloaded = true;
-          _progress = 1.0;
-          _downloadedPath = outPath;
-        });
-        DialogManager.showToast('Update tersimpan di $outPath');
-      }
+      if (!mounted) return;
+      setState(() {
+        _isDownloading = false;
+        _downloaded = true;
+        _progress = 1.0;
+        _downloadedPath = outPath;
+      });
+      DialogManager.showToast(
+        widget.updateInfo.checksumUrl != null
+            ? 'Update terunduh & lolos verifikasi SHA-256.'
+            : 'Update berhasil diunduh.',
+      );
     } catch (e) {
-      await sink?.close();
-      if (mounted) {
-        setState(() {
-          _isDownloading = false;
-          _downloaded = false;
-        });
-        DialogManager.showToast('Download gagal: $e');
-      }
-    } finally {
-      client.close();
+      if (!mounted) return;
+      setState(() {
+        _isDownloading = false;
+        _downloaded = false;
+      });
+      DialogManager.showToast('Download gagal: $e');
+    }
+  }
+
+  Future<void> _applyUpdate() async {
+    final path = _downloadedPath;
+    if (path == null || _isApplying) return;
+
+    setState(() => _isApplying = true);
+    try {
+      await UpdateService.instance.applyUpdateAndRestart(
+        widget.updateInfo,
+        path,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isApplying = false);
+      DialogManager.showToast('Gagal menerapkan update: $e');
     }
   }
 
@@ -115,10 +104,22 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
     await launchUrl(Uri.file(_downloadedPath!));
   }
 
+  void _skipUpdate() {
+    if (widget.fromStartup) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
+      );
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final info = widget.updateInfo;
+    final hasChecksum = info.checksumUrl != null;
 
     return Scaffold(
       body: Padding(
@@ -147,7 +148,7 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Untuk melanjutkan penggunaan aplikasi harap lakukan update.',
+                        'Untuk mendapatkan fitur terbaru dan perbaikan bug, silakan update AniFlix.',
                         textAlign: TextAlign.center,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: isDark ? const Color(0xFFB0B0B0) : const Color(0xFF6E6E6E),
@@ -180,7 +181,7 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               const Text(
-                                'v2.2.0 Desktop Beta',
+                                AppInfo.displayVersion,
                                 style: TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w600,
@@ -192,7 +193,7 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
                                 child: Text('->', style: TextStyle(fontSize: 20)),
                               ),
                               Text(
-                                widget.latestVersion,
+                                info.latestVersion,
                                 style: const TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.w600,
@@ -202,10 +203,51 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            Chip(
+                              avatar: Icon(
+                                info.packageType == UpdatePackageType.installerExe
+                                    ? Icons.install_desktop
+                                    : Icons.folder_zip_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                info.assetSizeBytes > 0
+                                    ? '${info.packageTypeLabel} • ${info.sizeMb.toStringAsFixed(1)} MB'
+                                    : info.packageTypeLabel,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            Chip(
+                              avatar: Icon(
+                                hasChecksum
+                                    ? Icons.verified_user_outlined
+                                    : Icons.info_outline,
+                                size: 16,
+                                color: hasChecksum ? const Color(0xFF5CB85C) : null,
+                              ),
+                              label: Text(
+                                _downloaded && hasChecksum
+                                    ? 'SHA-256 Terverifikasi'
+                                    : (hasChecksum
+                                        ? 'Verifikasi SHA-256 Aktif'
+                                        : 'Tanpa Checksum'),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
                         Expanded(
                           child: Markdown(
-                            data: widget.changelog,
+                            data: info.changelog.trim().isEmpty
+                                ? '_Tidak ada catatan rilis._'
+                                : info.changelog,
                             onTapLink: (_, href, _) {
                               if (href != null) {
                                 launchUrl(Uri.parse(href), mode: LaunchMode.externalApplication);
@@ -214,14 +256,22 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
                           ),
                         ),
                         const SizedBox(height: 16),
-                        if (_isDownloading) ...[
-                          LinearProgressIndicator(value: _progress),
+                        if (_isApplying) ...[
+                          const LinearProgressIndicator(),
+                          const SizedBox(height: 10),
+                          const Text('Menerapkan update & memulai ulang...'),
+                        ] else if (_isDownloading) ...[
+                          LinearProgressIndicator(value: _progress > 0 ? _progress : null),
                           const SizedBox(height: 8),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(_netSpeed),
-                              Text('${(_progress * 100).floor()}% (${_totalMb.toStringAsFixed(2)} MB)'),
+                              Text(
+                                _totalMb > 0
+                                    ? '${(_progress * 100).floor()}% (${_totalMb.toStringAsFixed(2)} MB)'
+                                    : '${(_progress * 100).floor()}%',
+                              ),
                             ],
                           ),
                         ] else if (_downloaded) ...[
@@ -229,18 +279,28 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
                             children: [
                               Expanded(
                                 child: FilledButton.icon(
-                                  onPressed: _openDownloadedFile,
-                                  icon: const Icon(Icons.install_desktop),
-                                  label: const Text('Buka Update'),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: const Color(0xFF5CB85C),
+                                    padding: const EdgeInsets.symmetric(vertical: 14),
+                                  ),
+                                  onPressed: _applyUpdate,
+                                  icon: const Icon(Icons.system_update_alt, color: Colors.white),
+                                  label: const Text(
+                                    'Install & Restart',
+                                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 12),
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: _downloadUpdate,
-                                  icon: const Icon(Icons.download),
-                                  label: const Text('Download Ulang'),
-                                ),
+                              OutlinedButton.icon(
+                                onPressed: _openDownloadedFile,
+                                icon: const Icon(Icons.folder_open),
+                                label: const Text('Buka File'),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: _skipUpdate,
+                                child: Text(widget.fromStartup ? 'Lewati' : 'Nanti'),
                               ),
                             ],
                           ),
@@ -263,12 +323,8 @@ class _NeedUpdateScreenState extends State<NeedUpdateScreen> {
                               ),
                               const SizedBox(width: 12),
                               TextButton(
-                                onPressed: () {
-                                  Navigator.of(context).pushReplacement(
-                                    MaterialPageRoute<void>(builder: (_) => const HomeScreen()),
-                                  );
-                                },
-                                child: const Text('Lewati'),
+                                onPressed: _skipUpdate,
+                                child: Text(widget.fromStartup ? 'Lewati' : 'Nanti'),
                               ),
                             ],
                           ),

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../constants/app_info.dart';
+
 class JoinDiscordButton extends StatelessWidget {
   final Color? backgroundColor;
   final EdgeInsetsGeometry? padding;
@@ -51,7 +53,7 @@ class GithubButton extends StatelessWidget {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
       onPressed: () => launchUrl(
-        Uri.parse('https://github.com/FightFarewellFearless/AniFlix'),
+        Uri.parse(AppInfo.githubRepoUrl),
         mode: LaunchMode.externalApplication,
       ),
       icon: FaIcon(FontAwesomeIcons.github, size: 18, color: theme.colorScheme.onSurface),

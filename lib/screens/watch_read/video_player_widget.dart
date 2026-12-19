@@ -14,6 +14,7 @@ import '../../services/subtitle_parser.dart';
 import '../../services/video_upscale_service.dart';
 import '../../services/window_fullscreen_helper.dart';
 import 'subtitle_settings_dialog.dart';
+import 'upscaler_settings_dialog.dart';
 
 class VideoPlaybackInfo {
   final int? width;
@@ -26,6 +27,7 @@ class VideoPlaybackInfo {
   final bool buffering;
   final bool playing;
   final BoxFit boxFit;
+  final String upscalerLabel;
 
   const VideoPlaybackInfo({
     this.width,
@@ -38,6 +40,7 @@ class VideoPlaybackInfo {
     required this.buffering,
     required this.playing,
     required this.boxFit,
+    this.upscalerLabel = 'Nonaktif',
   });
 
   String get resolutionLabel =>
@@ -141,6 +144,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   GpuInfo _gpuInfo = GpuInfo.unsupported;
   String _appliedVsrFilter = '';
   String _upscalerStatusLabel = 'Nonaktif';
+  int _upscalerApplySeq = 0;
 
   Timer? _hideTimer;
   Timer? _saveTimer;
@@ -341,6 +345,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
         buffering: _buffering,
         playing: _playing,
         boxFit: _boxFit,
+        upscalerLabel: _upscalerStatusLabel,
       ),
     );
   }
@@ -449,19 +454,57 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       final mode = db.getSync('videoUpscalerMode') ?? 'off';
       final vsrScale = db.getSync('vsrScaleFactor') ?? 'auto';
       final anime4kPreset = db.getSync('anime4kPreset') ?? 'mode_a_fast';
-      final gpuInfo = await VideoUpscaleService.instance.getGpuInfo();
+      await _applyUpscalerConfig(
+        mode: mode,
+        vsrScaleFactor: vsrScale,
+        anime4kPreset: anime4kPreset,
+        persist: false,
+      );
+    }
+  }
 
-      _gpuInfo = gpuInfo;
-      _vsrScaleFactor = vsrScale;
-      _anime4kPreset = anime4kPreset;
+  Future<GpuInfo> _applyUpscalerConfig({
+    required String mode,
+    required String vsrScaleFactor,
+    required String anime4kPreset,
+    bool persist = false,
+    bool refreshGpuInfo = false,
+  }) async {
+    final seq = ++_upscalerApplySeq;
+    if (persist) {
+      final db = DatabaseManager.instance;
+      await db.set('videoUpscalerMode', mode);
+      await db.set('vsrScaleFactor', vsrScaleFactor);
+      await db.set('anime4kPreset', anime4kPreset);
+      await VideoUpscaleService.instance.syncWindowsGpuPreference(
+        mode: mode,
+        autoSwitchGpu: db.getSync('vsrAutoSwitchGpu') != 'false',
+      );
+    }
 
+    final gpuInfo = await VideoUpscaleService.instance.getGpuInfo(
+      forceRefresh: refreshGpuInfo || persist,
+    );
+    if (!mounted || seq != _upscalerApplySeq) {
+      return gpuInfo;
+    }
+
+    _gpuInfo = gpuInfo;
+    _vsrScaleFactor = vsrScaleFactor;
+    _anime4kPreset = anime4kPreset;
+
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
       if (mode == 'nvidia_vsr' && gpuInfo.hasNvidiaRtx) {
+        _anime4kResizeTimer?.cancel();
+        _appliedAnime4kWidth = null;
+        _appliedAnime4kHeight = null;
         await platform.setProperty('glsl-shaders', '');
         _activeUpscalerMode = 'nvidia_vsr';
         if (gpuInfo.isRunningOnRtx) {
           await platform.setProperty('hwdec', 'd3d11va');
           final vf = VideoUpscaleService.instance.buildVsrFilter(
-            scaleFactor: vsrScale,
+            scaleFactor: vsrScaleFactor,
             videoHeight: _videoHeight,
           );
           await platform.setProperty('vf', vf);
@@ -471,44 +514,45 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
           await platform.setProperty('vf', '');
           _appliedVsrFilter = '';
         }
-        _upscalerStatusLabel = VideoUpscaleService.instance.upscalerStatusLabel(
-          mode: 'nvidia_vsr',
-          vsrScaleFactor: vsrScale,
-          anime4kPreset: anime4kPreset,
-          gpuInfo: gpuInfo,
-          videoHeight: _videoHeight,
-        );
         await _controller.setSize(width: null, height: null);
       } else if (mode == 'anime4k') {
         await platform.setProperty('hwdec', 'auto');
         await platform.setProperty('vf', '');
-        final shaderList =
-            await VideoUpscaleService.instance.buildAnime4kShaderList(anime4kPreset);
+        final shaderList = await VideoUpscaleService.instance
+            .buildAnime4kShaderList(anime4kPreset);
+        if (!mounted || seq != _upscalerApplySeq) {
+          return gpuInfo;
+        }
         await platform.setProperty('glsl-shaders', shaderList);
         _activeUpscalerMode = 'anime4k';
         _appliedVsrFilter = '';
-        _upscalerStatusLabel = VideoUpscaleService.instance.upscalerStatusLabel(
-          mode: 'anime4k',
-          vsrScaleFactor: vsrScale,
-          anime4kPreset: anime4kPreset,
-          gpuInfo: gpuInfo,
-          videoHeight: _videoHeight,
-        );
         _scheduleAnime4kOutputSizeUpdate(immediate: true);
       } else {
+        _anime4kResizeTimer?.cancel();
+        _appliedAnime4kWidth = null;
+        _appliedAnime4kHeight = null;
         await platform.setProperty('hwdec', 'auto');
         await platform.setProperty('vf', '');
         await platform.setProperty('glsl-shaders', '');
         _activeUpscalerMode = 'off';
         _appliedVsrFilter = '';
-        _upscalerStatusLabel = 'Nonaktif';
         await _controller.setSize(width: null, height: null);
       }
-
-      if (mounted) {
-        setState(() {});
-      }
     }
+
+    _upscalerStatusLabel = VideoUpscaleService.instance.upscalerStatusLabel(
+      mode: _activeUpscalerMode,
+      vsrScaleFactor: _vsrScaleFactor,
+      anime4kPreset: _anime4kPreset,
+      gpuInfo: gpuInfo,
+      videoHeight: _videoHeight,
+    );
+
+    if (mounted) {
+      setState(() {});
+      _emitPlaybackInfo();
+    }
+    return gpuInfo;
   }
 
   Future<void> _openMedia() async {
@@ -671,6 +715,35 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     });
   }
 
+  void _openUpscalerSettings() {
+    _hideTimer?.cancel();
+    showUpscalerSettingsDialog(
+      context,
+      initialMode: _activeUpscalerMode,
+      initialVsrScaleFactor: _vsrScaleFactor,
+      initialAnime4kPreset: _anime4kPreset,
+      gpuInfo: _gpuInfo,
+      videoWidth: _videoWidth,
+      videoHeight: _videoHeight,
+      outputWidth: _outputWidth,
+      outputHeight: _outputHeight,
+      onApply: (mode, vsrScaleFactor, anime4kPreset) {
+        return _applyUpscalerConfig(
+          mode: mode,
+          vsrScaleFactor: vsrScaleFactor,
+          anime4kPreset: anime4kPreset,
+          persist: true,
+          refreshGpuInfo: true,
+        );
+      },
+    ).then((_) {
+      if (mounted) {
+        _focusNode.requestFocus();
+        _scheduleHideControls();
+      }
+    });
+  }
+
   String _findActiveSubtitle(double sec) {
     if (!_showSubtitles || widget.subtitles.isEmpty) return '';
     final adjustedSec = sec - _subtitleSettings.delaySeconds;
@@ -758,6 +831,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     }
     if (key == LogicalKeyboardKey.keyC && _hasSubtitleFeature) {
       _toggleSubtitles();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyU) {
+      _openUpscalerSettings();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -1201,6 +1278,18 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                                 ),
                                 onPressed: _openSubtitleSettings,
                               ),
+                            IconButton(
+                              tooltip: 'Upscaling Video: $_upscalerStatusLabel (U)',
+                              icon: Icon(
+                                _activeUpscalerMode != 'off'
+                                    ? Icons.auto_awesome
+                                    : Icons.auto_awesome_outlined,
+                                color: _activeUpscalerMode != 'off'
+                                    ? Colors.amberAccent
+                                    : Colors.white54,
+                              ),
+                              onPressed: _openUpscalerSettings,
+                            ),
                             IconButton(
                               tooltip: 'Mode Skala (${_boxFit.name})',
                               icon: const Icon(Icons.aspect_ratio, color: Colors.white),

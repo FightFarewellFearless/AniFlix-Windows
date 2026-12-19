@@ -286,7 +286,7 @@ class _ComicsReadingScreenState extends State<ComicsReadingScreen> {
         appBar: _showOverlay
             ? AppBar(
                 title: Text(
-                  '${d.title} — ${d.chapter}',
+                  '${d.title} - ${d.chapter}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),

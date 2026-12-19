@@ -369,17 +369,17 @@ class VideoUpscaleService {
   String anime4kPresetLabel(String preset) {
     switch (preset) {
       case 'mode_a_fast':
-        return 'Mode A (Fast) — Tajam (1080p/720p bersih)';
+        return 'Mode A (Fast) - Tajam (1080p/720p bersih)';
       case 'mode_b_fast':
-        return 'Mode B (Fast) — Halus (720p downscaled)';
+        return 'Mode B (Fast) - Halus (720p downscaled)';
       case 'mode_c_fast':
-        return 'Mode C (Fast) — Denoise (480p / bitrate rendah)';
+        return 'Mode C (Fast) - Denoise (480p / bitrate rendah)';
       case 'mode_a_hq':
-        return 'Mode A (HQ) — Tajam Maksimal (GPU kuat)';
+        return 'Mode A (HQ) - Tajam Maksimal (GPU kuat)';
       case 'mode_b_hq':
-        return 'Mode B (HQ) — Halus Maksimal (GPU kuat)';
+        return 'Mode B (HQ) - Halus Maksimal (GPU kuat)';
       case 'mode_c_hq':
-        return 'Mode C (HQ) — Denoise Maksimal (GPU kuat)';
+        return 'Mode C (HQ) - Denoise Maksimal (GPU kuat)';
       default:
         return 'Mode A (Fast)';
     }

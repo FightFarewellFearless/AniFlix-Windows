@@ -535,6 +535,7 @@ class _VideoScreenState extends State<VideoScreen> {
                               ('Durasi Video', _formatDuration(info.duration)),
                             if (info != null && info.buffer > Duration.zero)
                               ('Buffer', _formatDuration(info.buffer)),
+                            if (info != null) ('Upscaler', info.upscalerLabel),
                             (
                               'Mode Pemutar',
                               _streamingType == 'raw'

@@ -448,7 +448,7 @@ class _SearchTabState extends State<SearchTab> {
                             Text(
                               _listAnimeError
                                   ? 'Terjadi gangguan jaringan saat mengambil daftar anime.'
-                                  : 'Cari Anime, Movie, Film/Series, Komik, atau Novel lewat kotak di atas — atau muat seluruh direktori A-Z Anime Series di bawah.',
+                                  : 'Cari Anime, Movie, Film/Series, Komik, atau Novel lewat kotak di atas - atau muat seluruh direktori A-Z Anime Series di bawah.',
                               textAlign: TextAlign.center,
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,

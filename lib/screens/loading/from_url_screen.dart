@@ -95,7 +95,7 @@ class _FromUrlScreenState extends State<FromUrlScreen> {
         if (chosen is Map) {
           final q = chosen['quote'] ?? chosen['text'] ?? '';
           final by = chosen['by'] ?? chosen['author'] ?? '';
-          _quoteText = by.toString().isNotEmpty ? '"$q" — $by' : q.toString();
+          _quoteText = by.toString().isNotEmpty ? '"$q" - $by' : q.toString();
         } else {
           _quoteText = chosen.toString();
         }

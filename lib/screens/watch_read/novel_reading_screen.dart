@@ -328,7 +328,7 @@ class _NovelReadingScreenState extends State<NovelReadingScreen> {
         backgroundColor: bgColor,
         appBar: AppBar(
           title: Text(
-            '${widget.data.title} — ${widget.data.chapter}',
+            '${widget.data.title} - ${widget.data.chapter}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
