@@ -1,3 +1,4 @@
+import 'package:aniflix/constants/app_info.dart';
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -107,7 +108,7 @@ class FailedToConnectScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 24),
                 Text(
-                  'Versi: v2.2.0 Beta (Windows)',
+                  AppInfo.displayVersion,
                   style: theme.textTheme.labelSmall,
                 ),
               ],
