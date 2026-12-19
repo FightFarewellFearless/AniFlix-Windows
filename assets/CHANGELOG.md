@@ -1,3 +1,19 @@
+# v0.1.2 - (19-Desember-2026)
+## ✨ Yang Baru
+- **Backup & Restore Kompatibel dengan AniFlix Android**: File `.aniflix.txt` dari versi Android kini bisa dipulihkan di Windows (dan sebaliknya). Restore menggabungkan riwayat, daftar tonton nanti, dan riwayat pencarian berdasarkan data terbaru tanpa menimpa data yang sudah ada.
+- **Mode Mixing Audio** kini mengikuti pilihan versi Android: Otomatis, Mute Lain, Campur, dan Kecilkan Lain.
+## ⚡ Peningkatan
+- **Lebih Hemat Penulisan SSD**:
+  - Riwayat tontonan/bacaan tidak lagi ditulis ulang seluruhnya setiap kali progres disimpan, hanya item yang berubah.
+  - Progres video disimpan setiap ±30 detik saat memutar, serta saat jeda, geser durasi, atau keluar dari pemutar. Tidak ada penulisan saat video dijeda.
+  - Progres baca komik dan novel hanya disimpan ketika halaman atau persentase benar-benar berubah.
+  - Database lokal memakai mode WAL yang lebih ringan untuk SSD, dan pengaturan subtitle tidak lagi disimpan di setiap geseran slider.
+  - Cache disk WebView2 dibatasi, dan WebView latar belakang untuk film otomatis dimatikan setelah 2 menit tidak dipakai.
+  - File `.cbz` dibaca langsung dari memori tanpa mengekstrak gambar ke folder sementara.
+## 🛠️ Diperbaiki
+- Posisi halaman komik dan persentase novel dari backup tidak lagi salah terbaca di AniFlix Android.
+- Riwayat ganda yang muncul setelah restore backup antar platform.
+- Pilihan mode audio dari backup Android tidak lagi menyebabkan dropdown pengaturan error.
 # v0.1.1 - (19-Desember-2026)
 ## Diperbaiki
 - Display version

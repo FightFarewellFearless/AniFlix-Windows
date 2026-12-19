@@ -34,6 +34,14 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version=$cleanVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+      - name: Extract release notes from CHANGELOG
+        id: notes
+        shell: powershell
+        run: |
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release_notes.md'
+          ./scripts/extract_release_notes.ps1 -Tag "${{ steps.meta.outputs.tag }}" -ChangelogPath "assets/CHANGELOG.md" -OutputPath $notesPath
+          "path=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -116,5 +124,6 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: AniFlix Windows ${{ steps.meta.outputs.tag }}
           files: dist/*
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: false
           prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
