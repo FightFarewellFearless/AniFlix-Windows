@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "2.2.0"
+  #define AppVersion "0.1.0"
 #endif
 
 #ifndef OutputFilename
