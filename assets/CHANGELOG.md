@@ -1,3 +1,17 @@
+# v0.1.3 - (22-Desember-2026)
+## ✨ Yang Baru
+- **Antrean & Persistensi Unduhan**: Daftar unduhan kini tersimpan otomatis di database lokal (tidak hilang saat aplikasi ditutup; tugas aktif/antrean dipulihkan sebagai dijeda) lengkap dengan batas unduhan bersamaan (default 3, dapat diatur 1–5 tugas) serta pengaturan folder unduhan default langsung di menu Pengaturan.
+- **Unduh Batch Episode & Chapter CBZ**: Kini bisa memilih banyak episode anime (*direct stream*) atau banyak chapter komik sekaligus untuk dimasukkan ke antrean unduhan dan dikemas menjadi file `.cbz`.
+- **Mode Baca Komik Online (Vertikal, LTR, & RTL)**: Pembaca komik online kini mendukung pilihan mode **Vertikal (Webtoon)**, **Halaman (Kiri → Kanan)**, dan **Manga (Kanan → Kiri)** lengkap dengan zoom (`InteractiveViewer`), navigasi panah keyboard, dan preferensi mode yang tersimpan otomatis.
+- **Fitur Pemutar Desktop Baru**:
+  - **Skip Intro (+85 detik)** lewat tombol `+85d` atau pintasan keyboard `S`.
+  - **Mini-Player / Always-on-Top** lewat tombol PiP atau pintasan keyboard `P` yang mengecilkan jendela pemutar tetap di atas jendela lain dan memulihkan ukuran sebelumnya saat keluar.
+- **Integrasi Windows SMTC & Mode Audio**: Opsi **Info Media Sedang Diputar** kini terhubung ke Windows System Media Transport Controls (kontrol Play/Pause/Stop/Next/Previous di taskbar & tombol media keyboard), dan **Mode Pencampuran Audio** (`Mute Lain`) kini menerapkan mode eksklusif WASAPI di pemutar video.
+- **Single-Instance & Asosiasi File `.cbz`**: Membuka AniFlix atau klik ganda file `.cbz` saat aplikasi sudah berjalan akan memfokuskan jendela yang ada dan langsung membuka file `.cbz` tersebut. Installer Windows juga kini menyertakan opsi asosiasi file `.cbz`.
+## ⚡ Peningkatan
+- **Performa Halaman Beranda Lebih Ringan**: Widget jam & baterai di Beranda dipisahkan agar tidak me-rebuild seluruh halaman tiap detik, dan pengecekan level baterai dibatasi menjadi setiap 60 detik.
+## 🛠️ Diperbaiki
+- Menghapus tombol kosong tersembunyi di layar startup (`ConnectScreen`) yang sebelumnya masih memakan area klik/fokus.
 # v0.1.2 - (19-Desember-2026)
 ## ✨ Yang Baru
 - **Backup & Restore Kompatibel dengan AniFlix Android**: File `.aniflix.txt` dari versi Android kini bisa dipulihkan di Windows (dan sebaliknya). Restore menggabungkan riwayat, daftar tonton nanti, dan riwayat pencarian berdasarkan data terbaru tanpa menimpa data yang sudah ada.
