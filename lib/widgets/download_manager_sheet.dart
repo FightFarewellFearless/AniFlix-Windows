@@ -22,6 +22,10 @@ class DownloadTaskCard extends StatelessWidget {
     final String statusLabel;
 
     switch (task.status) {
+      case DownloadStatus.queued:
+        statusIcon = Icons.schedule_rounded;
+        statusColor = theme.colorScheme.secondary;
+        statusLabel = 'Antrean';
       case DownloadStatus.downloading:
         statusIcon = Icons.downloading_rounded;
         statusColor = theme.colorScheme.primary;
@@ -48,13 +52,15 @@ class DownloadTaskCard extends StatelessWidget {
 
     final eta = DownloadService.formatEta(task.etaSeconds);
     final statsParts = <String>[
-      if (task.totalBytes > 0)
+      if (task.isCbz && task.totalBytes > 0)
+        '${task.receivedBytes} / ${task.totalBytes} hal'
+      else if (task.totalBytes > 0)
         '${DownloadService.formatBytes(task.receivedBytes)} / ${DownloadService.formatBytes(task.totalBytes)}'
       else if (task.receivedBytes > 0)
         DownloadService.formatBytes(task.receivedBytes),
-      if (task.isActive && task.bytesPerSecond > 0)
+      if (task.isActive && !task.isCbz && task.bytesPerSecond > 0)
         DownloadService.formatSpeed(task.bytesPerSecond),
-      if (task.isActive && eta.isNotEmpty) 'Sisa $eta',
+      if (task.isActive && !task.isCbz && eta.isNotEmpty) 'Sisa $eta',
     ];
 
     return Card(
@@ -103,12 +109,14 @@ class DownloadTaskCard extends StatelessWidget {
                 ),
               ],
             ),
-            if (task.isActive || task.isPaused) ...[
+            if (task.isActive || task.isPaused || task.isQueued) ...[
               const SizedBox(height: 8),
               ClipRRect(
                 borderRadius: BorderRadius.circular(4),
                 child: LinearProgressIndicator(
-                  value: task.totalBytes > 0 ? task.progress : (task.isPaused ? 0.0 : null),
+                  value: task.totalBytes > 0
+                      ? task.progress
+                      : ((task.isPaused || task.isQueued) ? 0.0 : null),
                   minHeight: 6,
                 ),
               ),
@@ -150,7 +158,13 @@ class DownloadTaskCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 6,
               children: [
-                if (task.isActive) ...[
+                if (task.isQueued) ...[
+                  TextButton.icon(
+                    onPressed: () => ds.cancelDownload(task.id),
+                    icon: Icon(Icons.close_rounded, size: 16, color: theme.colorScheme.error),
+                    label: Text('Batal', style: TextStyle(color: theme.colorScheme.error)),
+                  ),
+                ] else if (task.isActive) ...[
                   OutlinedButton.icon(
                     onPressed: () => ds.pauseDownload(task.id),
                     icon: const Icon(Icons.pause_rounded, size: 16),
@@ -269,7 +283,8 @@ class _DownloadManagerDialogState extends State<_DownloadManagerDialog> {
           builder: (context, _) {
             final tasks = ds.tasks;
             final activeCount = ds.activeCount;
-            final hasFinished = tasks.any((t) => !t.isActive && !t.isPaused);
+            final queuedCount = ds.queuedCount;
+            final hasFinished = tasks.any((t) => !t.isActive && !t.isPaused && !t.isQueued);
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -293,7 +308,7 @@ class _DownloadManagerDialogState extends State<_DownloadManagerDialog> {
                             Text(
                               tasks.isEmpty
                                   ? 'Belum ada tugas unduhan pada sesi ini'
-                                  : '$activeCount aktif • ${tasks.length} total',
+                                  : '$activeCount aktif${queuedCount > 0 ? ' • $queuedCount antrean' : ''} • ${tasks.length} total',
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),

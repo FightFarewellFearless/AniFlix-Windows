@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
 import '../../../services/database_manager.dart';
+import '../../../services/download_service.dart';
 import '../../../services/video_upscale_service.dart';
 import '../../../state/app_overlays.dart';
 import '../../../state/theme_state.dart';
@@ -31,12 +32,38 @@ class _SettingScreenState extends State<SettingScreen> {
   GpuInfo? _gpuInfo;
   bool _loadingGpu = true;
   bool _busy = false;
+  String _downloadDirPath = '';
+  int _maxConcurrentDownloads = 3;
 
   @override
   void initState() {
     super.initState();
     _loadValues();
     _loadGpuInfo();
+    _loadDownloadFolder();
+  }
+
+  Future<void> _loadDownloadFolder() async {
+    final dir = await DownloadService.instance.getDownloadsFolder();
+    if (!mounted) return;
+    setState(() => _downloadDirPath = dir.path);
+  }
+
+  Future<void> _pickDownloadFolder() async {
+    try {
+      final pickedUri = await FilePicker.pickDirectory(
+        dialogTitle: 'Pilih Folder Tujuan Unduhan Default',
+        initialDirectory: _downloadDirPath.isNotEmpty ? _downloadDirPath : null,
+      );
+      final selected = pickedUri?.toFilePath(windows: Platform.isWindows);
+      if (selected != null && selected.trim().isNotEmpty) {
+        await DownloadService.instance.setCustomDownloadsFolder(selected);
+        await _loadDownloadFolder();
+        DialogManager.showToast('Folder unduhan default diperbarui');
+      }
+    } catch (e) {
+      DialogManager.showToast('Gagal memilih folder: $e');
+    }
   }
 
   void _loadValues() {
@@ -49,6 +76,7 @@ class _SettingScreenState extends State<SettingScreen> {
     _vsrScaleFactor = db.getSync('vsrScaleFactor') ?? 'auto';
     _vsrAutoSwitchGpu = db.getSync('vsrAutoSwitchGpu') != 'false';
     _anime4kPreset = db.getSync('anime4kPreset') ?? 'mode_a_fast';
+    _maxConcurrentDownloads = DownloadService.instance.maxConcurrentDownloads;
   }
 
   Future<void> _loadGpuInfo() async {
@@ -263,7 +291,9 @@ class _SettingScreenState extends State<SettingScreen> {
                         SwitchListTile(
                           secondary: const Icon(Icons.notifications_outlined),
                           title: const Text('Info Media Sedang Diputar'),
-                          subtitle: const Text('Disinkronkan dengan format backup AniFlix'),
+                          subtitle: const Text(
+                            'Tampilkan kontrol media (Play/Pause/Next) di Windows SMTC & tombol media keyboard',
+                          ),
                           value: _enableNowPlaying,
                           onChanged: (val) async {
                             setState(() => _enableNowPlaying = val);
@@ -277,7 +307,9 @@ class _SettingScreenState extends State<SettingScreen> {
                         ListTile(
                           leading: const Icon(Icons.volume_up_outlined),
                           title: const Text('Mode Pencampuran Audio'),
-                          subtitle: const Text('Preferensi audio pemutar video'),
+                          subtitle: const Text(
+                            'Mute Lain menggunakan mode eksklusif WASAPI; opsi lain menggunakan mode berbagi (shared)',
+                          ),
                           trailing: DropdownButton<String>(
                             value: _audioMixingMode,
                             underline: const SizedBox.shrink(),
@@ -502,6 +534,66 @@ class _SettingScreenState extends State<SettingScreen> {
                             ),
                           ),
                         ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    'Unduhan',
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    child: Column(
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.folder_outlined),
+                          title: const Text('Folder Unduhan Default'),
+                          subtitle: Text(
+                            _downloadDirPath.isEmpty ? 'Memuat...' : _downloadDirPath,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: Wrap(
+                            spacing: 6,
+                            children: [
+                              OutlinedButton(
+                                onPressed: _pickDownloadFolder,
+                                child: const Text('Ubah'),
+                              ),
+                              TextButton(
+                                onPressed: () async {
+                                  await DownloadService.instance.setCustomDownloadsFolder(null);
+                                  await _loadDownloadFolder();
+                                  DialogManager.showToast('Folder unduhan direset ke default');
+                                },
+                                child: const Text('Reset'),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.queue_outlined),
+                          title: const Text('Batas Unduhan Bersamaan'),
+                          subtitle: const Text('Jumlah maksimum unduhan aktif dalam antrean'),
+                          trailing: DropdownButton<int>(
+                            value: _maxConcurrentDownloads.clamp(1, 5),
+                            underline: const SizedBox.shrink(),
+                            items: const [
+                              DropdownMenuItem(value: 1, child: Text('1 tugas')),
+                              DropdownMenuItem(value: 2, child: Text('2 tugas')),
+                              DropdownMenuItem(value: 3, child: Text('3 tugas')),
+                              DropdownMenuItem(value: 4, child: Text('4 tugas')),
+                              DropdownMenuItem(value: 5, child: Text('5 tugas')),
+                            ],
+                            onChanged: (val) async {
+                              if (val == null) return;
+                              setState(() => _maxConcurrentDownloads = val);
+                              await DownloadService.instance.setMaxConcurrentDownloads(val);
+                            },
+                          ),
+                        ),
                       ],
                     ),
                   ),

@@ -68,16 +68,9 @@ class _AnimeListTabState extends State<AnimeListTab> {
 
   bool _jadwalHidden = true;
 
-  String _timeString = '';
-  int? _batteryLevel;
-  Timer? _clockTimer;
-  final Battery _battery = Battery();
-
   @override
   void initState() {
     super.initState();
-    _updateClockAndBattery();
-    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) => _updateClockAndBattery());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       AnnouncementChecker.checkAndShow(context);
       _loadAll();
@@ -86,25 +79,8 @@ class _AnimeListTabState extends State<AnimeListTab> {
 
   @override
   void dispose() {
-    _clockTimer?.cancel();
     _mainScrollController.dispose();
     super.dispose();
-  }
-
-  Future<void> _updateClockAndBattery() async {
-    final nowStr = DateFormat('HH:mm:ss').format(DateTime.now());
-    int? lvl;
-    try {
-      lvl = await _battery.batteryLevel;
-    } catch (_) {
-      lvl = null;
-    }
-    if (mounted) {
-      setState(() {
-        _timeString = nowStr;
-        _batteryLevel = lvl;
-      });
-    }
   }
 
   Future<void> _loadAll() async {
@@ -387,21 +363,7 @@ class _AnimeListTabState extends State<AnimeListTab> {
                             ),
                           ),
                           const SizedBox(width: 10),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.primaryContainer,
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: Text(
-                              '$_timeString${_batteryLevel != null ? ' • $_batteryLevel%' : ''}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: theme.colorScheme.onPrimaryContainer,
-                              ),
-                            ),
-                          ),
+                          const _ClockBatteryBadge(),
                         ],
                       ),
                       Wrap(
@@ -1085,6 +1047,76 @@ class _MarqueeQuoteBarState extends State<_MarqueeQuoteBar>
               fontSize: 12.5,
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ClockBatteryBadge extends StatefulWidget {
+  const _ClockBatteryBadge();
+
+  @override
+  State<_ClockBatteryBadge> createState() => _ClockBatteryBadgeState();
+}
+
+class _ClockBatteryBadgeState extends State<_ClockBatteryBadge> {
+  final Battery _battery = Battery();
+  String _timeString = '';
+  int? _batteryLevel;
+  Timer? _clockTimer;
+  Timer? _batteryTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timeString = DateFormat('HH:mm:ss').format(DateTime.now());
+    _updateBattery();
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final nowStr = DateFormat('HH:mm:ss').format(DateTime.now());
+      if (nowStr != _timeString && mounted) {
+        setState(() => _timeString = nowStr);
+      }
+    });
+    _batteryTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+      _updateBattery();
+    });
+  }
+
+  Future<void> _updateBattery() async {
+    int? lvl;
+    try {
+      lvl = await _battery.batteryLevel;
+    } catch (_) {
+      lvl = null;
+    }
+    if (lvl != _batteryLevel && mounted) {
+      setState(() => _batteryLevel = lvl);
+    }
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    _batteryTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        '$_timeString${_batteryLevel != null ? ' • $_batteryLevel%' : ''}',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: theme.colorScheme.onPrimaryContainer,
         ),
       ),
     );

@@ -17,6 +17,8 @@
 
 namespace {
 
+constexpr ULONG_PTR kOpenCbzCopyDataId = 0x414E4946;  // 'ANIF'
+
 constexpr wchar_t kGpuPrefsRegPath[] =
     L"Software\\Microsoft\\DirectX\\UserGpuPreferences";
 
@@ -247,7 +249,7 @@ bool RestartCurrentApplication() {
   if (exe_path_w.empty()) {
     return false;
   }
-  std::wstring cmd_line = L"\"" + exe_path_w + L"\"";
+  std::wstring cmd_line = L"\"" + exe_path_w + L"\" --restarting";
   std::vector<wchar_t> mutable_cmd(cmd_line.begin(), cmd_line.end());
   mutable_cmd.push_back(L'\0');
 
@@ -325,6 +327,68 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       });
 
+  app_instance_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "aniflix/app_instance",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  smtc_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "aniflix/smtc",
+          &flutter::StandardMethodCodec::GetInstance());
+  smtc_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "updateMetadata") {
+          bool enabled = false;
+          std::string title;
+          std::string subtitle;
+          bool playing = false;
+          bool can_next = false;
+          bool can_prev = false;
+
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto get_bool = [&](const char* key) -> bool {
+              auto it = args->find(flutter::EncodableValue(key));
+              if (it != args->end()) {
+                if (const auto* v = std::get_if<bool>(&it->second)) {
+                  return *v;
+                }
+              }
+              return false;
+            };
+            auto get_str = [&](const char* key) -> std::string {
+              auto it = args->find(flutter::EncodableValue(key));
+              if (it != args->end()) {
+                if (const auto* v = std::get_if<std::string>(&it->second)) {
+                  return *v;
+                }
+              }
+              return {};
+            };
+            enabled = get_bool("enabled");
+            title = get_str("title");
+            subtitle = get_str("subtitle");
+            playing = get_bool("playing");
+            can_next = get_bool("canNext");
+            can_prev = get_bool("canPrev");
+          }
+
+          smtc_helper_.UpdateMetadata(GetHandle(), enabled, title, subtitle,
+                                      playing, can_next, can_prev);
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        if (call.method_name() == "clear") {
+          smtc_helper_.Clear();
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        result->NotImplemented();
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -341,6 +405,9 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   is_destroying_ = true;
+  smtc_helper_.Dispose();
+  smtc_channel_.reset();
+  app_instance_channel_.reset();
   gpu_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -367,6 +434,34 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_COPYDATA: {
+      const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+      if (cds != nullptr && cds->dwData == kOpenCbzCopyDataId &&
+          cds->cbData > 0 && cds->lpData != nullptr) {
+        std::string path(static_cast<const char*>(cds->lpData), cds->cbData);
+        if (::IsIconic(hwnd)) {
+          ::ShowWindow(hwnd, SW_RESTORE);
+        }
+        ::SetForegroundWindow(hwnd);
+        if (app_instance_channel_ && !is_destroying_) {
+          app_instance_channel_->InvokeMethod(
+              "openCbz", std::make_unique<flutter::EncodableValue>(path));
+        }
+        return TRUE;
+      }
+      break;
+    }
+    case kSmtcButtonMessage: {
+      if (smtc_channel_ && !is_destroying_) {
+        const char* btn = SmtcHelper::ButtonIdFromWParam(wparam);
+        if (btn != nullptr) {
+          smtc_channel_->InvokeMethod(
+              "onButtonPressed",
+              std::make_unique<flutter::EncodableValue>(std::string(btn)));
+        }
+      }
+      return 0;
+    }
     case WM_FONTCHANGE:
       if (flutter_controller_ && !is_destroying_ && flutter_controller_->engine()) {
         flutter_controller_->engine()->ReloadSystemFonts();

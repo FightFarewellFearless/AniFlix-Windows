@@ -2,7 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../../models/anime.dart';
 import '../../models/history.dart';
+import '../../scrapers/anime_series_scraper.dart';
 import '../../services/database_manager.dart';
+import '../../services/download_service.dart';
+import '../../state/app_overlays.dart';
+import '../../widgets/download_manager_sheet.dart';
 import '../loading/from_url_screen.dart';
 import 'detail_shared.dart';
 
@@ -23,6 +27,69 @@ class AniDetailScreen extends StatefulWidget {
 class _AniDetailScreenState extends State<AniDetailScreen> {
   String _filter = '';
   bool _reversed = false;
+  bool _selectMode = false;
+  bool _batchResolving = false;
+  final Set<String> _selectedUrls = {};
+
+  void _toggleSelection(String url) {
+    setState(() {
+      if (_selectedUrls.contains(url)) {
+        _selectedUrls.remove(url);
+      } else {
+        _selectedUrls.add(url);
+      }
+    });
+  }
+
+  Future<void> _startBatchDownload(List<AniDetailEpsItem> episodes) async {
+    final targets = episodes.where((e) => _selectedUrls.contains(e.link)).toList();
+    if (targets.isEmpty || _batchResolving) return;
+
+    setState(() => _batchResolving = true);
+    int queued = 0;
+    int skipped = 0;
+    int failed = 0;
+
+    try {
+      for (final ep in targets) {
+        try {
+          final res = await AnimeAPI.fromUrl(ep.link);
+          if (res is AniStreaming &&
+              res.streamingType == 'raw' &&
+              res.streamingLink.isNotEmpty) {
+            await DownloadService.instance.startDownload(
+              url: res.streamingLink,
+              title: res.title.isNotEmpty ? res.title : ep.title,
+              resolution: res.resolution ?? '',
+            );
+            queued++;
+          } else {
+            skipped++;
+          }
+        } catch (_) {
+          failed++;
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _batchResolving = false;
+          _selectMode = false;
+          _selectedUrls.clear();
+        });
+      }
+    }
+
+    final parts = <String>[
+      if (queued > 0) '$queued episode ditambahkan ke antrean',
+      if (skipped > 0) '$skipped dilewati (embed/non-raw)',
+      if (failed > 0) '$failed gagal',
+    ];
+    DialogManager.showToast(parts.isEmpty ? 'Tidak ada episode yang diunduh' : parts.join(' • '));
+    if (queued > 0 && mounted) {
+      await showDownloadManagerDialog(context);
+    }
+  }
 
   String _estimateTotalDuration(AniDetail d) {
     final epsMatch = RegExp(r'\d+').firstMatch(d.epsTotal);
@@ -149,6 +216,17 @@ class _AniDetailScreenState extends State<AniDetailScreen> {
                                 icon: const Icon(Icons.history),
                                 label: Text('Lanjutkan (${history.episode ?? 'Terakhir'})'),
                               ),
+                            if (d.episodeList.isNotEmpty)
+                              OutlinedButton.icon(
+                                onPressed: _batchResolving
+                                    ? null
+                                    : () => setState(() {
+                                          _selectMode = !_selectMode;
+                                          if (!_selectMode) _selectedUrls.clear();
+                                        }),
+                                icon: Icon(_selectMode ? Icons.close : Icons.download_rounded),
+                                label: Text(_selectMode ? 'Batal Pilih' : 'Unduh Batch'),
+                              ),
                           ],
                         ),
                       ),
@@ -176,6 +254,56 @@ class _AniDetailScreenState extends State<AniDetailScreen> {
                         onToggleOrder: () => setState(() => _reversed = !_reversed),
                         onFilterChanged: (val) => setState(() => _filter = val),
                       ),
+                      if (_selectMode) ...[
+                        const SizedBox(height: 8),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  '${_selectedUrls.length} dipilih',
+                                  style: const TextStyle(fontWeight: FontWeight.w600),
+                                ),
+                                TextButton(
+                                  onPressed: _batchResolving
+                                      ? null
+                                      : () => setState(() {
+                                            _selectedUrls.addAll(filtered.map((e) => e.link));
+                                          }),
+                                  child: const Text('Pilih Semua'),
+                                ),
+                                TextButton(
+                                  onPressed: _batchResolving
+                                      ? null
+                                      : () => setState(_selectedUrls.clear),
+                                  child: const Text('Hapus Pilihan'),
+                                ),
+                                FilledButton.icon(
+                                  onPressed: (_batchResolving || _selectedUrls.isEmpty)
+                                      ? null
+                                      : () => _startBatchDownload(d.episodeList),
+                                  icon: _batchResolving
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(strokeWidth: 2),
+                                        )
+                                      : const Icon(Icons.download_rounded, size: 18),
+                                  label: Text(
+                                    _batchResolving
+                                        ? 'Memproses...'
+                                        : 'Unduh (${_selectedUrls.length})',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       if (d.episodeList.isEmpty)
                         const Card(
@@ -194,19 +322,29 @@ class _AniDetailScreenState extends State<AniDetailScreen> {
                               itemUrl: ep.link,
                               itemLabel: ep.title,
                             );
+                            final isSelected = _selectedUrls.contains(ep.link);
                             final theme = Theme.of(context);
                             return Card(
-                              color: isLastWatched
-                                  ? theme.colorScheme.secondaryContainer.withValues(alpha: 0.6)
-                                  : null,
+                              color: isSelected
+                                  ? theme.colorScheme.primaryContainer.withValues(alpha: 0.55)
+                                  : isLastWatched
+                                      ? theme.colorScheme.secondaryContainer.withValues(alpha: 0.6)
+                                      : null,
                               child: ListTile(
                                 dense: true,
-                                leading: Icon(
-                                  isLastWatched
-                                      ? Icons.play_circle_filled
-                                      : Icons.play_circle_outline,
-                                  color: isLastWatched ? theme.colorScheme.primary : null,
-                                ),
+                                leading: _selectMode
+                                    ? Checkbox(
+                                        value: isSelected,
+                                        onChanged: _batchResolving
+                                            ? null
+                                            : (_) => _toggleSelection(ep.link),
+                                      )
+                                    : Icon(
+                                        isLastWatched
+                                            ? Icons.play_circle_filled
+                                            : Icons.play_circle_outline,
+                                        color: isLastWatched ? theme.colorScheme.primary : null,
+                                      ),
                                 title: Row(
                                   children: [
                                     Expanded(
@@ -239,8 +377,12 @@ class _AniDetailScreenState extends State<AniDetailScreen> {
                                   ],
                                 ),
                                 subtitle: ep.releaseDate.isNotEmpty ? Text(ep.releaseDate) : null,
-                                trailing: const Icon(Icons.chevron_right, size: 18),
-                                onTap: () => _openEpisode(ep.link, ep.title),
+                                trailing: _selectMode
+                                    ? null
+                                    : const Icon(Icons.chevron_right, size: 18),
+                                onTap: _selectMode
+                                    ? (_batchResolving ? null : () => _toggleSelection(ep.link))
+                                    : () => _openEpisode(ep.link, ep.title),
                               ),
                             );
                           },

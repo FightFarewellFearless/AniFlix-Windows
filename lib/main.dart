@@ -1,12 +1,14 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'screens/attention/error_screen.dart';
 import 'screens/connect_screen.dart';
+import 'screens/watch_read/cbz_reader_screen.dart';
 import 'state/app_overlays.dart';
 import 'state/home_state.dart';
 import 'state/theme_state.dart';
@@ -36,6 +38,24 @@ Future<void> main(List<String> args) async {
       initialCbzPath = trimmed;
       break;
     }
+  }
+
+  if (Platform.isWindows) {
+    const MethodChannel('aniflix/app_instance').setMethodCallHandler((call) async {
+      if (call.method == 'openCbz') {
+        final rawPath = call.arguments?.toString().trim();
+        if (rawPath != null &&
+            rawPath.toLowerCase().endsWith('.cbz') &&
+            await File(rawPath).exists()) {
+          final nav = DialogManager.navigatorKey.currentState;
+          nav?.push(
+            MaterialPageRoute<void>(
+              builder: (_) => CbzReaderScreen(filePath: rawPath),
+            ),
+          );
+        }
+      }
+    });
   }
 
   ErrorWidget.builder = (FlutterErrorDetails details) {

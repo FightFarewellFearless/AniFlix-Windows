@@ -4,7 +4,12 @@ import '../../models/comics.dart';
 import '../../models/history.dart';
 import '../../scrapers/comics1_scraper.dart';
 import '../../scrapers/comics2_scraper.dart';
+import '../../scrapers/comics_v2_scraper.dart';
+import '../../scrapers/komiku_scraper.dart';
 import '../../services/database_manager.dart';
+import '../../services/download_service.dart';
+import '../../state/app_overlays.dart';
+import '../../widgets/download_manager_sheet.dart';
 import '../loading/from_url_screen.dart';
 import 'detail_shared.dart';
 
@@ -25,6 +30,69 @@ class ComicsDetailScreen extends StatefulWidget {
 class _ComicsDetailScreenState extends State<ComicsDetailScreen> {
   String _filter = '';
   bool _reversed = false;
+  bool _selectMode = false;
+  bool _batchResolving = false;
+  final Set<String> _selectedUrls = {};
+
+  void _toggleSelection(String url) {
+    setState(() {
+      if (_selectedUrls.contains(url)) {
+        _selectedUrls.remove(url);
+      } else {
+        _selectedUrls.add(url);
+      }
+    });
+  }
+
+  Future<void> _startBatchCbzDownload(List<ComicsChapterItem> chapters) async {
+    final targets = chapters.where((c) => _selectedUrls.contains(c.chapterUrl)).toList();
+    if (targets.isEmpty || _batchResolving) return;
+
+    setState(() => _batchResolving = true);
+    int queued = 0;
+    int failed = 0;
+
+    try {
+      for (final ch in targets) {
+        try {
+          final url = ch.chapterUrl;
+          final reading = url.contains(KomikuScraper.alias)
+              ? await KomikuScraper.getReading(url)
+              : await ComicsV2Scraper.getComicsReading(url);
+          if (reading.comicImages.isNotEmpty) {
+            await DownloadService.instance.startCbzChapterDownload(
+              title: widget.data.title,
+              chapter: ch.chapter,
+              imageUrls: reading.comicImages,
+              headers: _imageHeaders(),
+            );
+            queued++;
+          } else {
+            failed++;
+          }
+        } catch (_) {
+          failed++;
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _batchResolving = false;
+          _selectMode = false;
+          _selectedUrls.clear();
+        });
+      }
+    }
+
+    final parts = <String>[
+      if (queued > 0) '$queued chapter CBZ ditambahkan ke antrean',
+      if (failed > 0) '$failed gagal',
+    ];
+    DialogManager.showToast(parts.isEmpty ? 'Tidak ada chapter yang diunduh' : parts.join(' • '));
+    if (queued > 0 && mounted) {
+      await showDownloadManagerDialog(context);
+    }
+  }
 
   Map<String, String>? _imageHeaders() {
     if (widget.link.contains(Comics1Scraper.alias)) {
@@ -162,6 +230,17 @@ class _ComicsDetailScreenState extends State<ComicsDetailScreen> {
                                 icon: const Icon(Icons.history),
                                 label: Text('Lanjutkan (${history.episode ?? 'Terakhir'})'),
                               ),
+                            if (d.chapters.isNotEmpty)
+                              OutlinedButton.icon(
+                                onPressed: _batchResolving
+                                    ? null
+                                    : () => setState(() {
+                                          _selectMode = !_selectMode;
+                                          if (!_selectMode) _selectedUrls.clear();
+                                        }),
+                                icon: Icon(_selectMode ? Icons.close : Icons.download_rounded),
+                                label: Text(_selectMode ? 'Batal Pilih' : 'Unduh CBZ Batch'),
+                              ),
                           ],
                         ),
                       ),
@@ -190,6 +269,57 @@ class _ComicsDetailScreenState extends State<ComicsDetailScreen> {
                         onToggleOrder: () => setState(() => _reversed = !_reversed),
                         onFilterChanged: (val) => setState(() => _filter = val),
                       ),
+                      if (_selectMode) ...[
+                        const SizedBox(height: 8),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  '${_selectedUrls.length} dipilih',
+                                  style: const TextStyle(fontWeight: FontWeight.w600),
+                                ),
+                                TextButton(
+                                  onPressed: _batchResolving
+                                      ? null
+                                      : () => setState(() {
+                                            _selectedUrls
+                                                .addAll(filtered.map((c) => c.chapterUrl));
+                                          }),
+                                  child: const Text('Pilih Semua'),
+                                ),
+                                TextButton(
+                                  onPressed: _batchResolving
+                                      ? null
+                                      : () => setState(_selectedUrls.clear),
+                                  child: const Text('Hapus Pilihan'),
+                                ),
+                                FilledButton.icon(
+                                  onPressed: (_batchResolving || _selectedUrls.isEmpty)
+                                      ? null
+                                      : () => _startBatchCbzDownload(d.chapters),
+                                  icon: _batchResolving
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(strokeWidth: 2),
+                                        )
+                                      : const Icon(Icons.download_rounded, size: 18),
+                                  label: Text(
+                                    _batchResolving
+                                        ? 'Memproses...'
+                                        : 'Unduh CBZ (${_selectedUrls.length})',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       DesktopItemGrid(
                         itemCount: filtered.length,
@@ -205,17 +335,27 @@ class _ComicsDetailScreenState extends State<ComicsDetailScreen> {
                             itemUrl: ch.chapterUrl,
                             itemLabel: ch.chapter,
                           );
+                          final isSelected = _selectedUrls.contains(ch.chapterUrl);
                           final theme = Theme.of(context);
                           return Card(
-                            color: isLastRead
-                                ? theme.colorScheme.secondaryContainer.withValues(alpha: 0.6)
-                                : null,
+                            color: isSelected
+                                ? theme.colorScheme.primaryContainer.withValues(alpha: 0.55)
+                                : isLastRead
+                                    ? theme.colorScheme.secondaryContainer.withValues(alpha: 0.6)
+                                    : null,
                             child: ListTile(
                               dense: true,
-                              leading: Icon(
-                                isLastRead ? Icons.menu_book : Icons.auto_stories_outlined,
-                                color: isLastRead ? theme.colorScheme.primary : null,
-                              ),
+                              leading: _selectMode
+                                  ? Checkbox(
+                                      value: isSelected,
+                                      onChanged: _batchResolving
+                                          ? null
+                                          : (_) => _toggleSelection(ch.chapterUrl),
+                                    )
+                                  : Icon(
+                                      isLastRead ? Icons.menu_book : Icons.auto_stories_outlined,
+                                      color: isLastRead ? theme.colorScheme.primary : null,
+                                    ),
                               title: Row(
                                 children: [
                                   Expanded(
@@ -250,8 +390,14 @@ class _ComicsDetailScreenState extends State<ComicsDetailScreen> {
                               subtitle: meta.isNotEmpty
                                   ? Text(meta, maxLines: 1, overflow: TextOverflow.ellipsis)
                                   : null,
-                              trailing: const Icon(Icons.chevron_right, size: 18),
-                              onTap: () => _openChapter(ch.chapterUrl, ch.chapter),
+                              trailing: _selectMode
+                                  ? null
+                                  : const Icon(Icons.chevron_right, size: 18),
+                              onTap: _selectMode
+                                  ? (_batchResolving
+                                      ? null
+                                      : () => _toggleSelection(ch.chapterUrl))
+                                  : () => _openChapter(ch.chapterUrl, ch.chapter),
                             ),
                           );
                         },

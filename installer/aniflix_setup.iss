@@ -39,12 +39,20 @@ OutputBaseFilename={#OutputFilename}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "associatecbz"; Description: "Asosiasikan file komik .cbz dengan AniFlix"; GroupDescription: "Asosiasi File:"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\.cbz"; ValueType: string; ValueName: ""; ValueData: "AniFlix.CBZ"; Flags: uninsdeletevalue; Tasks: associatecbz
+Root: HKCU; Subkey: "Software\Classes\AniFlix.CBZ"; ValueType: string; ValueName: ""; ValueData: "AniFlix Comic Book Archive (.cbz)"; Flags: uninsdeletekey; Tasks: associatecbz
+Root: HKCU; Subkey: "Software\Classes\AniFlix.CBZ\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\aniflix.exe,0"; Tasks: associatecbz
+Root: HKCU; Subkey: "Software\Classes\AniFlix.CBZ\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\aniflix.exe"" ""%1"""; Tasks: associatecbz
 
 [Files]
 Source: "{#ReleaseBuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

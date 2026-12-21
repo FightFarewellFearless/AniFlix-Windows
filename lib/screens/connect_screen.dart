@@ -9,11 +9,11 @@ import 'package:provider/provider.dart';
 import '../constants/app_info.dart';
 import '../services/cbz_service.dart';
 import '../services/database_manager.dart';
+import '../services/download_service.dart';
 import '../services/update_service.dart';
 import '../services/video_upscale_service.dart';
 import '../state/theme_state.dart';
 import '../widgets/social_buttons.dart';
-import 'attention/failed_to_connect_screen.dart';
 import 'attention/need_update_screen.dart';
 import 'home_screen.dart';
 import 'watch_read/cbz_reader_screen.dart';
@@ -69,6 +69,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
   Future<void> _boot() async {
     await CbzService.cleanCbzDir();
     await DatabaseManager.instance.init();
+    await DownloadService.instance.loadPersistedTasks();
     final db = DatabaseManager.instance;
     unawaited(
       VideoUpscaleService.instance.syncWindowsGpuPreference(
@@ -254,15 +255,6 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
-                ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: () {
-                    Navigator.of(context).pushReplacement(
-                      MaterialPageRoute<void>(builder: (_) => const FailedToConnectScreen()),
-                    );
-                  },
-                  child: const SizedBox.shrink(),
                 ),
               ],
             ),

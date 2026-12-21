@@ -45,6 +45,7 @@ class _VideoScreenState extends State<VideoScreen> {
   String? _resolution;
   bool _loadingResolution = false;
   bool _isFullscreen = false;
+  bool _isMiniPlayer = false;
   VideoPlaybackInfo? _playbackInfo;
   AniDetail? _animeDetail;
   bool _loadingDetail = false;
@@ -302,6 +303,13 @@ class _VideoScreenState extends State<VideoScreen> {
               if (mounted) setState(() => _playbackInfo = pb);
             },
             onFullscreenChanged: (fs) => setState(() => _isFullscreen = fs),
+            onMiniPlayerChanged: (mp) => setState(() => _isMiniPlayer = mp),
+            onNextEpisode: (epNav?.next != null)
+                ? () => _openEpisodeUrl(epNav!.next!, 'Episode Selanjutnya')
+                : null,
+            onPreviousEpisode: (epNav?.previous != null)
+                ? () => _openEpisodeUrl(epNav!.previous!, 'Episode Sebelumnya')
+                : null,
           )
         : (_webviewReady
             ? Webview(_webviewController)
@@ -310,7 +318,7 @@ class _VideoScreenState extends State<VideoScreen> {
                 child: const Center(child: CircularProgressIndicator()),
               ));
 
-    if (_isFullscreen) {
+    if (_isFullscreen || _isMiniPlayer) {
       return Scaffold(
         backgroundColor: Colors.black,
         body: SizedBox.expand(child: playerWidget),

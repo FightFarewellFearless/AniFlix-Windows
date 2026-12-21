@@ -100,6 +100,7 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
   bool _proxyReady = false;
   String _selectedRes = 'Auto';
   bool _isFullscreen = false;
+  bool _isMiniPlayer = false;
   VideoPlaybackInfo? _playbackInfo;
 
   List<SubtitleItem> _subtitles = [];
@@ -491,6 +492,13 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
               if (mounted) setState(() => _playbackInfo = pb);
             },
             onFullscreenChanged: (fs) => setState(() => _isFullscreen = fs),
+            onMiniPlayerChanged: (mp) => setState(() => _isMiniPlayer = mp),
+            onNextEpisode: d.next != null
+                ? () => _openEpisode(d.next!, 'Episode Selanjutnya')
+                : null,
+            onPreviousEpisode: d.prev != null
+                ? () => _openEpisode(d.prev!, 'Episode Sebelumnya')
+                : null,
           )
         : Container(
             color: Colors.black,
@@ -509,7 +517,7 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
             ),
           );
 
-    if (_isFullscreen) {
+    if (_isFullscreen || _isMiniPlayer) {
       return Scaffold(
         backgroundColor: Colors.black,
         body: SizedBox.expand(child: playerWidget),

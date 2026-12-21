@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../models/subtitle_settings.dart';
 import '../../services/database_manager.dart';
@@ -13,6 +15,7 @@ import '../../services/device_user_agent.dart';
 import '../../services/subtitle_parser.dart';
 import '../../services/video_upscale_service.dart';
 import '../../services/window_fullscreen_helper.dart';
+import '../../services/windows_media_service.dart';
 import 'subtitle_settings_dialog.dart';
 import 'upscaler_settings_dialog.dart';
 
@@ -69,6 +72,9 @@ class VideoPlayerWidget extends StatefulWidget {
   final ValueChanged<VideoPlaybackInfo>? onPlaybackInfoChanged;
   final VoidCallback? onEnded;
   final ValueChanged<bool>? onFullscreenChanged;
+  final VoidCallback? onNextEpisode;
+  final VoidCallback? onPreviousEpisode;
+  final ValueChanged<bool>? onMiniPlayerChanged;
 
   const VideoPlayerWidget({
     super.key,
@@ -91,6 +97,9 @@ class VideoPlayerWidget extends StatefulWidget {
     this.onPlaybackInfoChanged,
     this.onEnded,
     this.onFullscreenChanged,
+    this.onNextEpisode,
+    this.onPreviousEpisode,
+    this.onMiniPlayerChanged,
   });
 
   @override
@@ -124,6 +133,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   bool _isHold2x = false;
   BoxFit _boxFit = BoxFit.contain;
   bool _isFullscreen = false;
+  bool _isMiniPlayer = false;
+  Rect? _preMiniBounds;
+  bool _preMiniMaximized = false;
+  String? _skipHudText;
   bool _showControls = true;
   bool _showInfoOverlay = false;
   bool _restoredPosition = false;
@@ -150,6 +163,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   Timer? _clockTimer;
   Timer? _seekDebounceTimer;
   Timer? _anime4kResizeTimer;
+  Timer? _skipHudTimer;
   int? _queuedSeekSeconds;
   int _lastSavedProgressSec = -1;
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -275,6 +289,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
         if (wasPlaying && !playing) {
           _maybeEmitProgress(force: true);
         }
+        _updateSmtc();
         _scheduleHideControls();
         _emitPlaybackInfo();
       }),
@@ -297,6 +312,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
 
     _openMedia();
 
+    WindowsMediaService.instance.setHandlers(
+      onPlay: () => _player.play(),
+      onPause: () => _player.pause(),
+      onStop: () => _player.pause(),
+      onNext: widget.onNextEpisode,
+      onPrevious: widget.onPreviousEpisode,
+    );
+    _updateSmtc();
+
     if (_showBatteryTime) {
       _updateClockAndBattery();
       _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) {
@@ -315,6 +339,18 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     if (widget.subtitleSettings != null &&
         oldWidget.subtitleSettings != widget.subtitleSettings) {
       _subtitleSettings = widget.subtitleSettings!;
+    }
+    if (oldWidget.title != widget.title ||
+        oldWidget.onNextEpisode != widget.onNextEpisode ||
+        oldWidget.onPreviousEpisode != widget.onPreviousEpisode) {
+      WindowsMediaService.instance.setHandlers(
+        onPlay: () => _player.play(),
+        onPause: () => _player.pause(),
+        onStop: () => _player.pause(),
+        onNext: widget.onNextEpisode,
+        onPrevious: widget.onPreviousEpisode,
+      );
+      _updateSmtc();
     }
     if (oldWidget.url != widget.url) {
       final currentSec = _queuedSeekSeconds ?? _position.inSeconds;
@@ -464,6 +500,19 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       }
 
       final db = DatabaseManager.instance;
+      final audioMode =
+          DatabaseManager.normalizeAudioMixingMode(db.getSync('audioMixingMode'));
+      try {
+        await platform.setProperty(
+          'audio-exclusive',
+          audioMode == 'doNotMix' ? 'yes' : 'no',
+        );
+      } catch (_) {
+        try {
+          await platform.setProperty('audio-exclusive', 'no');
+        } catch (_) {}
+      }
+
       final mode = db.getSync('videoUpscalerMode') ?? 'off';
       final vsrScale = db.getSync('vsrScaleFactor') ?? 'auto';
       final anime4kPreset = db.getSync('anime4kPreset') ?? 'mode_a_fast';
@@ -597,16 +646,92 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     );
   }
 
+  void _updateSmtc() {
+    if (!Platform.isWindows) return;
+    unawaited(
+      WindowsMediaService.instance.updateNowPlaying(
+        title: (widget.title != null && widget.title!.trim().isNotEmpty)
+            ? widget.title!.trim()
+            : 'AniFlix',
+        subtitle: widget.qualityLabel ?? widget.streamModeLabel ?? 'AniFlix',
+        playing: _playing,
+        canNext: widget.onNextEpisode != null,
+        canPrev: widget.onPreviousEpisode != null,
+      ),
+    );
+  }
+
+  void _showSkipHud(String text) {
+    _skipHudTimer?.cancel();
+    if (mounted) {
+      setState(() => _skipHudText = text);
+    }
+    _skipHudTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) {
+        setState(() => _skipHudText = null);
+      }
+    });
+  }
+
+  Future<void> _setMiniPlayer(bool enable) async {
+    if (!Platform.isWindows) return;
+    if (enable == _isMiniPlayer) return;
+    try {
+      if (enable) {
+        if (_isFullscreen) {
+          await _setFullscreen(false);
+        }
+        _preMiniMaximized = await windowManager.isMaximized();
+        if (_preMiniMaximized) {
+          await windowManager.unmaximize();
+        } else {
+          _preMiniBounds = await windowManager.getBounds();
+        }
+        await windowManager.setMinimumSize(const Size(360, 204));
+        await windowManager.setSize(const Size(480, 270));
+        await windowManager.setAlwaysOnTop(true);
+        if (!mounted) return;
+        setState(() => _isMiniPlayer = true);
+        widget.onMiniPlayerChanged?.call(true);
+      } else {
+        await windowManager.setAlwaysOnTop(false);
+        await windowManager.setMinimumSize(const Size(800, 580));
+        if (_preMiniMaximized) {
+          await windowManager.maximize();
+        } else if (_preMiniBounds != null) {
+          await windowManager.setBounds(_preMiniBounds!);
+        }
+        _preMiniBounds = null;
+        _preMiniMaximized = false;
+        if (!mounted) return;
+        setState(() => _isMiniPlayer = false);
+        widget.onMiniPlayerChanged?.call(false);
+      }
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _hideTimer?.cancel();
     _clockTimer?.cancel();
     _seekDebounceTimer?.cancel();
     _anime4kResizeTimer?.cancel();
+    _skipHudTimer?.cancel();
+    WindowsMediaService.instance.clearHandlers();
+    unawaited(WindowsMediaService.instance.clear());
     _controller.rect.removeListener(_onControllerRectChanged);
     _maybeEmitProgress(force: true, overrideSec: _queuedSeekSeconds);
     for (final s in _subs) {
       s.cancel();
+    }
+    if (_isMiniPlayer) {
+      unawaited(windowManager.setAlwaysOnTop(false));
+      unawaited(windowManager.setMinimumSize(const Size(800, 580)));
+      if (_preMiniMaximized) {
+        unawaited(windowManager.maximize());
+      } else if (_preMiniBounds != null) {
+        unawaited(windowManager.setBounds(_preMiniBounds!));
+      }
     }
     if (_isFullscreen) {
       WindowFullscreenHelper.setFullScreen(false);
@@ -804,6 +929,15 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       _seekBy(10);
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyS) {
+      _seekBy(85);
+      _showSkipHud('+85 detik');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyP) {
+      _setMiniPlayer(!_isMiniPlayer);
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.keyF) {
       _setFullscreen(!_isFullscreen);
       return KeyEventResult.handled;
@@ -930,7 +1064,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                 const Center(
                   child: CircularProgressIndicator(color: Colors.white),
                 ),
-              if (_isHold2x)
+              if (_isHold2x || _skipHudText != null)
                 Positioned(
                   top: 20,
                   child: Container(
@@ -939,9 +1073,9 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                       color: Colors.black87,
                       borderRadius: BorderRadius.circular(20),
                     ),
-                    child: const Text(
-                      '2.0x Speed',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    child: Text(
+                      _isHold2x ? '2.0x Speed' : _skipHudText!,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                     ),
                   ),
                 ),
@@ -1217,6 +1351,46 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                               icon: const Icon(Icons.forward_10, color: Colors.white),
                               onPressed: () => _seekBy(10),
                             ),
+                            Tooltip(
+                              message: 'Lewati Intro +85d (S)',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () {
+                                  _seekBy(85);
+                                  _showSkipHud('+85 detik');
+                                },
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.fast_forward_rounded,
+                                        color: Colors.white,
+                                        size: 16,
+                                      ),
+                                      SizedBox(width: 2),
+                                      Text(
+                                        '+85d',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                             Text(
                               _duration > Duration.zero
                                   ? '${_formatDuration(_position)} / ${_formatDuration(_duration)} (-${_formatDuration(_duration - _position)})'
@@ -1307,6 +1481,17 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                               icon: const Icon(Icons.aspect_ratio, color: Colors.white),
                               onPressed: _cycleBoxFit,
                             ),
+                            if (Platform.isWindows)
+                              IconButton(
+                                tooltip: _isMiniPlayer
+                                    ? 'Keluar Mini-Player (P)'
+                                    : 'Mini-Player / Always on Top (P)',
+                                icon: Icon(
+                                  Icons.picture_in_picture_alt_rounded,
+                                  color: _isMiniPlayer ? Colors.amberAccent : Colors.white,
+                                ),
+                                onPressed: () => _setMiniPlayer(!_isMiniPlayer),
+                              ),
                             IconButton(
                               tooltip: _isFullscreen ? 'Keluar Fullscreen (F)' : 'Fullscreen (F)',
                               icon: Icon(

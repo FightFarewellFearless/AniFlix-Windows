@@ -8,6 +8,7 @@
 
 #include <memory>
 
+#include "smtc_helper.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -33,6 +34,14 @@ class FlutterWindow : public Win32Window {
 
   // Method channel for Windows GPU detection and preference switching.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> gpu_channel_;
+
+  // Method channel for single-instance forwarding (e.g., opening .cbz files).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      app_instance_channel_;
+
+  // Method channel for Windows System Media Transport Controls (SMTC).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> smtc_channel_;
+  SmtcHelper smtc_helper_;
 
   bool is_destroying_ = false;
 };

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -12,6 +14,7 @@ import 'database_manager.dart';
 import 'device_user_agent.dart';
 
 enum DownloadStatus {
+  queued,
   downloading,
   paused,
   completed,
@@ -27,6 +30,8 @@ class DownloadTask {
   final Map<String, String>? headers;
   final String fileName;
   final String savePath;
+  final bool isCbz;
+  final List<String>? cbzImageUrls;
   int receivedBytes;
   int totalBytes;
   DownloadStatus status;
@@ -43,9 +48,11 @@ class DownloadTask {
     this.headers,
     required this.fileName,
     required this.savePath,
+    this.isCbz = false,
+    this.cbzImageUrls,
     this.receivedBytes = 0,
     this.totalBytes = 0,
-    this.status = DownloadStatus.downloading,
+    this.status = DownloadStatus.queued,
     this.bytesPerSecond = 0.0,
     this.error,
     DateTime? startedAt,
@@ -53,6 +60,7 @@ class DownloadTask {
   }) : startedAt = startedAt ?? DateTime.now();
 
   bool get completed => status == DownloadStatus.completed;
+  bool get isQueued => status == DownloadStatus.queued;
   bool get isActive => status == DownloadStatus.downloading;
   bool get isPaused => status == DownloadStatus.paused;
   bool get isFailed => status == DownloadStatus.failed;
@@ -62,10 +70,65 @@ class DownloadTask {
       totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
 
   double? get etaSeconds {
-    if (totalBytes <= 0 || bytesPerSecond <= 0 || receivedBytes >= totalBytes) {
+    if (isCbz || totalBytes <= 0 || bytesPerSecond <= 0 || receivedBytes >= totalBytes) {
       return null;
     }
     return (totalBytes - receivedBytes) / bytesPerSecond;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'url': url,
+        'title': title,
+        'resolution': resolution,
+        if (headers != null) 'headers': headers,
+        'fileName': fileName,
+        'savePath': savePath,
+        'isCbz': isCbz,
+        if (cbzImageUrls != null) 'cbzImageUrls': cbzImageUrls,
+        'receivedBytes': receivedBytes,
+        'totalBytes': totalBytes,
+        'status': status.name,
+        if (error != null) 'error': error,
+        'startedAt': startedAt.toIso8601String(),
+        if (completedAt != null) 'completedAt': completedAt!.toIso8601String(),
+      };
+
+  factory DownloadTask.fromJson(Map<String, dynamic> json) {
+    final statusName = (json['status'] as String?) ?? 'paused';
+    final status = DownloadStatus.values.firstWhere(
+      (e) => e.name == statusName,
+      orElse: () => DownloadStatus.paused,
+    );
+    Map<String, String>? headers;
+    final rawHeaders = json['headers'];
+    if (rawHeaders is Map) {
+      headers = rawHeaders.map((k, v) => MapEntry(k.toString(), v.toString()));
+    }
+    List<String>? cbzUrls;
+    final rawCbzUrls = json['cbzImageUrls'];
+    if (rawCbzUrls is List) {
+      cbzUrls = rawCbzUrls.map((e) => e.toString()).toList();
+    }
+    return DownloadTask(
+      id: (json['id'] as String?) ?? '',
+      url: (json['url'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      resolution: (json['resolution'] as String?) ?? '',
+      headers: headers,
+      fileName: (json['fileName'] as String?) ?? '',
+      savePath: (json['savePath'] as String?) ?? '',
+      isCbz: json['isCbz'] == true,
+      cbzImageUrls: cbzUrls,
+      receivedBytes: (json['receivedBytes'] as num?)?.toInt() ?? 0,
+      totalBytes: (json['totalBytes'] as num?)?.toInt() ?? 0,
+      status: status,
+      error: json['error'] as String?,
+      startedAt: DateTime.tryParse((json['startedAt'] as String?) ?? '') ?? DateTime.now(),
+      completedAt: json['completedAt'] is String
+          ? DateTime.tryParse(json['completedAt'] as String)
+          : null,
+    );
   }
 }
 
@@ -74,14 +137,112 @@ class DownloadService extends ChangeNotifier {
   DownloadService._();
 
   static const String _customDirKey = 'IGNORE_DEFAULT_DB_customDownloadDir';
+  static const String _tasksKey = 'IGNORE_DEFAULT_DB_downloadTasks';
+  static const String _maxConcurrentKey = 'IGNORE_DEFAULT_DB_maxConcurrentDownloads';
+  static const int _maxPersistedTasks = 200;
 
   final List<DownloadTask> tasks = [];
   final Map<String, http.Client> _activeClients = {};
   final Map<String, StreamSubscription<List<int>>> _activeSubs = {};
   final Map<String, IOSink> _activeSinks = {};
   final Map<String, Completer<void>> _activeCompleters = {};
+  DateTime? _lastPersistAt;
+  bool _persistScheduled = false;
 
   int get activeCount => tasks.where((t) => t.isActive).length;
+  int get queuedCount => tasks.where((t) => t.isQueued).length;
+
+  int get maxConcurrentDownloads {
+    final raw = DatabaseManager.instance.getSync(_maxConcurrentKey);
+    final parsed = int.tryParse(raw ?? '');
+    if (parsed == null) return 3;
+    return parsed.clamp(1, 8);
+  }
+
+  Future<void> setMaxConcurrentDownloads(int value) async {
+    final clamped = value.clamp(1, 8);
+    await DatabaseManager.instance.set(_maxConcurrentKey, clamped.toString());
+    notifyListeners();
+    _pumpQueue();
+  }
+
+  Future<void> loadPersistedTasks() async {
+    final raw = DatabaseManager.instance.getSync(_tasksKey);
+    if (raw == null || raw.trim().isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      final existingIds = tasks.map((t) => t.id).toSet();
+      for (final entry in decoded) {
+        if (entry is! Map) continue;
+        final task = DownloadTask.fromJson(Map<String, dynamic>.from(entry));
+        if (task.id.isEmpty || existingIds.contains(task.id)) continue;
+        if (task.status == DownloadStatus.downloading ||
+            task.status == DownloadStatus.queued) {
+          task.status = DownloadStatus.paused;
+          task.bytesPerSecond = 0;
+        }
+        tasks.add(task);
+        existingIds.add(task.id);
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void _persistTasks({bool immediate = false}) {
+    if (immediate) {
+      _lastPersistAt = DateTime.now();
+      _writePersistedTasks();
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastPersistAt == null || now.difference(_lastPersistAt!).inSeconds >= 4) {
+      _lastPersistAt = now;
+      _writePersistedTasks();
+      return;
+    }
+    if (_persistScheduled) return;
+    _persistScheduled = true;
+    Timer(const Duration(seconds: 4), () {
+      _persistScheduled = false;
+      _lastPersistAt = DateTime.now();
+      _writePersistedTasks();
+    });
+  }
+
+  void _writePersistedTasks() {
+    try {
+      final subset = tasks.length > _maxPersistedTasks
+          ? tasks.sublist(0, _maxPersistedTasks)
+          : tasks;
+      final encoded = jsonEncode(subset.map((t) => t.toJson()).toList());
+      unawaited(DatabaseManager.instance.set(_tasksKey, encoded));
+    } catch (_) {}
+  }
+
+  void _pumpQueue() {
+    final limit = maxConcurrentDownloads;
+    while (activeCount < limit) {
+      DownloadTask? next;
+      for (int i = tasks.length - 1; i >= 0; i--) {
+        if (tasks[i].isQueued) {
+          next = tasks[i];
+          break;
+        }
+      }
+      if (next == null) break;
+      next.status = DownloadStatus.downloading;
+      next.error = null;
+      next.bytesPerSecond = 0;
+      _persistTasks(immediate: true);
+      notifyListeners();
+      if (next.isCbz) {
+        _runCbzDownload(next);
+      } else {
+        _runDownload(next, resume: next.receivedBytes > 0);
+      }
+    }
+  }
 
   DownloadTask? findTaskByUrl(String url) {
     final trimmed = url.trim();
@@ -192,12 +353,133 @@ class DownloadService extends ChangeNotifier {
       headers: headers,
       fileName: fileName,
       savePath: savePath,
+      status: DownloadStatus.queued,
     );
     tasks.insert(0, task);
+    _persistTasks(immediate: true);
     notifyListeners();
 
-    _runDownload(task);
+    _pumpQueue();
     return savePath;
+  }
+
+  Future<String> startCbzChapterDownload({
+    required String title,
+    required String chapter,
+    required List<String> imageUrls,
+    Map<String, String>? headers,
+    String? customDirectory,
+  }) async {
+    final safeBase = sanitizeFileName('$title - $chapter');
+    final base = safeBase.isEmpty ? 'komik' : safeBase;
+
+    final downloadsDir = (customDirectory != null && customDirectory.trim().isNotEmpty)
+        ? Directory(customDirectory.trim())
+        : await getDownloadsFolder();
+    if (!await downloadsDir.exists()) {
+      await downloadsDir.create(recursive: true);
+    }
+
+    String fileName = '$base.cbz';
+    String savePath = p.join(downloadsDir.path, fileName);
+    int counter = 1;
+    while (await File(savePath).exists()) {
+      fileName = '$base ($counter).cbz';
+      savePath = p.join(downloadsDir.path, fileName);
+      counter++;
+    }
+
+    final task = DownloadTask(
+      id: '${DateTime.now().millisecondsSinceEpoch}_$fileName',
+      url: imageUrls.isNotEmpty ? imageUrls.first : '',
+      title: title,
+      resolution: 'CBZ',
+      headers: headers,
+      fileName: fileName,
+      savePath: savePath,
+      isCbz: true,
+      cbzImageUrls: List<String>.from(imageUrls),
+      totalBytes: imageUrls.length,
+      status: DownloadStatus.queued,
+    );
+    tasks.insert(0, task);
+    _persistTasks(immediate: true);
+    notifyListeners();
+
+    _pumpQueue();
+    return savePath;
+  }
+
+  String _guessImageExt(String url, String? contentType) {
+    final lower = url.toLowerCase();
+    if (lower.contains('.png') || (contentType?.contains('png') ?? false)) return '.png';
+    if (lower.contains('.webp') || (contentType?.contains('webp') ?? false)) return '.webp';
+    return '.jpg';
+  }
+
+  Future<void> _runCbzDownload(DownloadTask task) async {
+    final client = http.Client();
+    _activeClients[task.id] = client;
+    try {
+      final images = task.cbzImageUrls ?? const [];
+      if (images.isEmpty) {
+        throw Exception('Daftar gambar chapter kosong.');
+      }
+      task.totalBytes = images.length;
+      task.receivedBytes = 0;
+      final archive = Archive();
+      final reqHeaders = <String, String>{
+        'User-Agent': deviceUserAgent,
+        ...?task.headers,
+      };
+      for (int i = 0; i < images.length; i++) {
+        if (task.status != DownloadStatus.downloading) {
+          return;
+        }
+        final url = images[i];
+        final res = await client
+            .get(Uri.parse(url), headers: reqHeaders)
+            .timeout(const Duration(seconds: 30));
+        if (task.status != DownloadStatus.downloading) {
+          return;
+        }
+        if (res.statusCode == 200) {
+          final ext = _guessImageExt(url, res.headers['content-type']);
+          final name = '${(i + 1).toString().padLeft(4, '0')}$ext';
+          archive.addFile(ArchiveFile(name, res.bodyBytes.length, res.bodyBytes));
+        }
+        task.receivedBytes = i + 1;
+        _persistTasks();
+        notifyListeners();
+      }
+      if (archive.isEmpty) {
+        throw Exception('Tidak ada gambar yang berhasil diunduh.');
+      }
+      final zipBytes = ZipEncoder().encode(archive);
+      final outFile = File(task.savePath);
+      await outFile.writeAsBytes(zipBytes, flush: true);
+      if (task.status == DownloadStatus.downloading) {
+        task.status = DownloadStatus.completed;
+        task.bytesPerSecond = 0;
+        task.completedAt = DateTime.now();
+        _persistTasks(immediate: true);
+        notifyListeners();
+        DialogManager.showToast('Unduhan CBZ selesai: ${task.fileName}');
+      }
+    } catch (e) {
+      if (task.status == DownloadStatus.downloading) {
+        task.status = DownloadStatus.failed;
+        task.bytesPerSecond = 0;
+        task.error = e.toString();
+        _persistTasks(immediate: true);
+        notifyListeners();
+        DialogManager.showToast('Unduhan CBZ gagal: ${task.fileName}');
+      }
+    } finally {
+      _activeClients.remove(task.id);
+      client.close();
+      _pumpQueue();
+    }
   }
 
   int? _parseTotalFromContentRange(String? header) {
@@ -280,6 +562,7 @@ class DownloadService extends ChangeNotifier {
                 : instantSpeed;
             lastUpdate = now;
             bytesSinceLast = 0;
+            _persistTasks();
             notifyListeners();
           }
         },
@@ -294,6 +577,7 @@ class DownloadService extends ChangeNotifier {
             task.status = DownloadStatus.completed;
             task.bytesPerSecond = 0;
             task.completedAt = DateTime.now();
+            _persistTasks(immediate: true);
             notifyListeners();
             DialogManager.showToast('Unduhan selesai: ${task.fileName}');
           }
@@ -310,6 +594,7 @@ class DownloadService extends ChangeNotifier {
             task.status = DownloadStatus.failed;
             task.bytesPerSecond = 0;
             task.error = e.toString();
+            _persistTasks(immediate: true);
             notifyListeners();
             DialogManager.showToast('Unduhan gagal: ${task.fileName}');
           }
@@ -330,6 +615,7 @@ class DownloadService extends ChangeNotifier {
         task.status = DownloadStatus.failed;
         task.bytesPerSecond = 0;
         task.error = e.toString();
+        _persistTasks(immediate: true);
         notifyListeners();
         DialogManager.showToast('Unduhan gagal: ${task.fileName}');
       }
@@ -345,6 +631,7 @@ class DownloadService extends ChangeNotifier {
       _activeCompleters.remove(task.id);
       if (!completer.isCompleted) completer.complete();
       client.close();
+      _pumpQueue();
     }
   }
 
@@ -384,23 +671,26 @@ class DownloadService extends ChangeNotifier {
     final idx = tasks.indexWhere((t) => t.id == taskId);
     if (idx < 0) return;
     final task = tasks[idx];
-    if (!task.isActive) return;
+    if (!task.isActive && !task.isQueued) return;
     task.status = DownloadStatus.paused;
     task.bytesPerSecond = 0;
+    _persistTasks(immediate: true);
     notifyListeners();
     await _abortActiveStream(taskId);
+    _pumpQueue();
   }
 
   Future<void> resumeDownload(String taskId) async {
     final idx = tasks.indexWhere((t) => t.id == taskId);
     if (idx < 0) return;
     final task = tasks[idx];
-    if (task.isActive || task.completed) return;
-    task.status = DownloadStatus.downloading;
+    if (task.isActive || task.isQueued || task.completed) return;
+    task.status = DownloadStatus.queued;
     task.error = null;
     task.bytesPerSecond = 0;
+    _persistTasks(immediate: true);
     notifyListeners();
-    _runDownload(task, resume: true);
+    _pumpQueue();
   }
 
   Future<void> cancelDownload(String taskId) async {
@@ -409,9 +699,11 @@ class DownloadService extends ChangeNotifier {
     final task = tasks[idx];
     task.status = DownloadStatus.cancelled;
     task.bytesPerSecond = 0;
+    _persistTasks(immediate: true);
     notifyListeners();
     await _abortActiveStream(taskId);
     await _deleteFileSafely(task.savePath);
+    _pumpQueue();
     DialogManager.showToast('Unduhan dibatalkan dan file dihapus');
   }
 
@@ -421,20 +713,23 @@ class DownloadService extends ChangeNotifier {
     final task = tasks[idx];
     await _abortActiveStream(taskId);
     task.receivedBytes = 0;
-    task.totalBytes = 0;
+    if (!task.isCbz) {
+      task.totalBytes = 0;
+    }
     task.error = null;
     task.bytesPerSecond = 0;
     task.completedAt = null;
-    task.status = DownloadStatus.downloading;
+    task.status = DownloadStatus.queued;
+    _persistTasks(immediate: true);
     notifyListeners();
-    _runDownload(task, resume: false);
+    _pumpQueue();
   }
 
   Future<void> removeTask(String taskId, {bool deleteFile = true}) async {
     final idx = tasks.indexWhere((t) => t.id == taskId);
     if (idx < 0) return;
     final task = tasks[idx];
-    if (task.isActive || task.isPaused) {
+    if (task.isActive || task.isPaused || task.isQueued) {
       task.status = DownloadStatus.cancelled;
       await _abortActiveStream(taskId);
     }
@@ -442,14 +737,17 @@ class DownloadService extends ChangeNotifier {
       await _deleteFileSafely(task.savePath);
     }
     tasks.removeAt(idx);
+    _persistTasks(immediate: true);
     notifyListeners();
+    _pumpQueue();
     if (deleteFile) {
       DialogManager.showToast('Unduhan dan file dihapus');
     }
   }
 
   void clearFinished() {
-    tasks.removeWhere((t) => !t.isActive && !t.isPaused);
+    tasks.removeWhere((t) => !t.isActive && !t.isPaused && !t.isQueued);
+    _persistTasks(immediate: true);
     notifyListeners();
   }
 

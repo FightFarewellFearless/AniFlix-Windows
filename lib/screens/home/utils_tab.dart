@@ -130,7 +130,8 @@ class _UtilsTabState extends State<UtilsTab> {
                       final ds = DownloadService.instance;
                       final tasks = ds.tasks;
                       if (tasks.isEmpty) return const SizedBox.shrink();
-                      final hasFinished = tasks.any((t) => !t.isActive && !t.isPaused);
+                      final hasFinished =
+                          tasks.any((t) => !t.isActive && !t.isPaused && !t.isQueued);
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
