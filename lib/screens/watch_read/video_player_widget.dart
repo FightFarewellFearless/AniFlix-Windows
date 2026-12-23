@@ -13,9 +13,11 @@ import '../../models/subtitle_settings.dart';
 import '../../services/database_manager.dart';
 import '../../services/device_user_agent.dart';
 import '../../services/subtitle_parser.dart';
+import '../../services/video_audio_service.dart';
 import '../../services/video_upscale_service.dart';
 import '../../services/window_fullscreen_helper.dart';
 import '../../services/windows_media_service.dart';
+import 'audio_settings_dialog.dart';
 import 'subtitle_settings_dialog.dart';
 import 'upscaler_settings_dialog.dart';
 
@@ -31,6 +33,7 @@ class VideoPlaybackInfo {
   final bool playing;
   final BoxFit boxFit;
   final String upscalerLabel;
+  final String audioLabel;
 
   const VideoPlaybackInfo({
     this.width,
@@ -44,6 +47,7 @@ class VideoPlaybackInfo {
     required this.playing,
     required this.boxFit,
     this.upscalerLabel = 'Nonaktif',
+    this.audioLabel = 'Normal',
   });
 
   String get resolutionLabel =>
@@ -75,6 +79,8 @@ class VideoPlayerWidget extends StatefulWidget {
   final VoidCallback? onNextEpisode;
   final VoidCallback? onPreviousEpisode;
   final ValueChanged<bool>? onMiniPlayerChanged;
+  final String audioProfilePrefKey;
+  final AudioEnhancementMode defaultAudioMode;
 
   const VideoPlayerWidget({
     super.key,
@@ -100,6 +106,8 @@ class VideoPlayerWidget extends StatefulWidget {
     this.onNextEpisode,
     this.onPreviousEpisode,
     this.onMiniPlayerChanged,
+    this.audioProfilePrefKey = 'videoAudioPreset',
+    this.defaultAudioMode = AudioEnhancementMode.off,
   });
 
   @override
@@ -128,6 +136,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   bool _playing = false;
   bool _buffering = true;
   double _volume = 100.0;
+  double _lastNonZeroVolume = 100.0;
+  late AudioEnhancementMode _audioMode;
   double _rate = 1.0;
   double _preHoldRate = 1.0;
   bool _isHold2x = false;
@@ -183,6 +193,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     _lastSavedProgressSec = widget.initialPositionSeconds?.round() ?? -1;
     _showSubtitles = widget.showSubtitles;
     _subtitleSettings = widget.subtitleSettings ?? SubtitleSettings.loadSync();
+    _audioMode = VideoAudioService.parseMode(
+      DatabaseManager.instance.getSync(widget.audioProfilePrefKey),
+      fallback: widget.defaultAudioMode,
+    );
     _showBatteryTime = DatabaseManager.instance.getSync('enableBatteryTimeInfo') == 'true';
 
     _subs.add(
@@ -395,6 +409,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
         playing: _playing,
         boxFit: _boxFit,
         upscalerLabel: _upscalerStatusLabel,
+        audioLabel: VideoAudioService.modeLabel(_audioMode),
       ),
     );
   }
@@ -494,6 +509,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
         'demuxer-readahead-secs': '12',
         'hr-seek-framedrop': 'yes',
         'network-timeout': '20',
+        'volume-max': '200',
       };
       for (final entry in props.entries) {
         await platform.setProperty(entry.key, entry.value);
@@ -512,6 +528,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
           await platform.setProperty('audio-exclusive', 'no');
         } catch (_) {}
       }
+
+      await _applyAudioConfig(_audioMode, persist: false);
 
       final mode = db.getSync('videoUpscalerMode') ?? 'off';
       final vsrScale = db.getSync('vsrScaleFactor') ?? 'auto';
@@ -850,6 +868,136 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     });
   }
 
+  Future<void> _applyAudioConfig(
+    AudioEnhancementMode mode, {
+    bool persist = false,
+  }) async {
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      await platform.setProperty('af', VideoAudioService.mpvAudioFilter(mode));
+      if (VideoAudioService.shouldNormalizeDownmix(mode)) {
+        try {
+          await platform.setProperty('audio-channels', 'stereo');
+        } catch (_) {}
+        try {
+          await platform.setProperty('audio-normalize-downmix', 'yes');
+        } catch (_) {}
+      } else {
+        try {
+          await platform.setProperty('audio-channels', 'auto-safe');
+        } catch (_) {}
+        try {
+          await platform.setProperty('audio-normalize-downmix', 'no');
+        } catch (_) {}
+      }
+    }
+    if (persist) {
+      await DatabaseManager.instance.set(
+        widget.audioProfilePrefKey,
+        VideoAudioService.serializeMode(mode),
+      );
+    }
+    _audioMode = mode;
+    if (mounted) {
+      setState(() {});
+      _emitPlaybackInfo();
+    }
+  }
+
+  Future<void> _setVolume(double value, {bool showHud = false}) async {
+    final clamped = VideoAudioService.clampVolume(value);
+    if (clamped > 0) {
+      _lastNonZeroVolume = clamped;
+    }
+    await _player.setVolume(clamped);
+    if (!mounted) return;
+    setState(() => _volume = clamped);
+    _emitPlaybackInfo();
+    if (showHud) {
+      _showSkipHud('Volume: ${clamped.round()}%');
+    }
+  }
+
+  void _openAudioSettings() {
+    _hideTimer?.cancel();
+    showAudioSettingsDialog(
+      context,
+      initialMode: _audioMode,
+      defaultMode: widget.defaultAudioMode,
+      initialVolume: _volume,
+      onModeChanged: (mode) => _applyAudioConfig(mode, persist: true),
+      onVolumeChanged: (volume) => _setVolume(volume),
+    ).then((_) {
+      if (mounted) {
+        _focusNode.requestFocus();
+        _scheduleHideControls();
+      }
+    });
+  }
+
+  void _openSpeedDialog() {
+    _hideTimer?.cancel();
+    const speeds = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        return AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.speed),
+              SizedBox(width: 10),
+              Text('Kecepatan Putar'),
+            ],
+          ),
+          content: SizedBox(
+            width: 300,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final speed in speeds)
+                  ListTile(
+                    dense: true,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    selected: (_rate - speed).abs() < 0.001,
+                    leading: Icon(
+                      (_rate - speed).abs() < 0.001
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      size: 18,
+                      color: (_rate - speed).abs() < 0.001
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                    title: Text(speed == 1.0 ? '1.0x (Normal)' : '${speed}x'),
+                    onTap: () {
+                      _player.setRate(speed);
+                      setState(() => _rate = speed);
+                      _emitPlaybackInfo();
+                      Navigator.of(dialogContext).pop();
+                    },
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Tutup'),
+            ),
+          ],
+        );
+      },
+    ).then((_) {
+      if (mounted) {
+        _focusNode.requestFocus();
+        _scheduleHideControls();
+      }
+    });
+  }
+
   void _openUpscalerSettings() {
     _hideTimer?.cancel();
     showUpscalerSettingsDialog(
@@ -947,25 +1095,25 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp) {
-      final v = (_volume + 10).clamp(0.0, 100.0);
-      _player.setVolume(v);
-      setState(() => _volume = v);
+      _setVolume(_volume + 10, showHud: true);
       _revealControls();
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
-      final v = (_volume - 10).clamp(0.0, 100.0);
-      _player.setVolume(v);
-      setState(() => _volume = v);
+      _setVolume(_volume - 10, showHud: true);
       _revealControls();
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyM) {
-      final next = _volume > 0 ? 0.0 : 100.0;
-      _player.setVolume(next);
-      setState(() => _volume = next);
-      _emitPlaybackInfo();
+      final next = _volume > 0
+          ? 0.0
+          : (_lastNonZeroVolume > 0 ? _lastNonZeroVolume : 100.0);
+      _setVolume(next, showHud: true);
       _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyA) {
+      _openAudioSettings();
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.keyI) {
@@ -1140,6 +1288,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                             Text('Kecepatan: ${_rate}x • Volume: ${_volume.round()}%'),
                             Text('Mode Skala: ${_boxFit.name}'),
                             Text('Upscaler: $_upscalerStatusLabel'),
+                            Text('Audio: ${VideoAudioService.modeLabel(_audioMode)}'),
                             if (widget.subtitles.isNotEmpty)
                               Text(
                                 'Subtitle: ${widget.subtitles.length} baris (${_showSubtitles ? 'ON' : 'OFF'}${_subtitleSettings.delaySeconds != 0 ? ', delay ${_subtitleSettings.delaySeconds > 0 ? '+' : ''}${_subtitleSettings.delaySeconds.toStringAsFixed(1)}d' : ''})',
@@ -1391,6 +1540,63 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                                 ),
                               ),
                             ),
+                            IconButton(
+                              tooltip: _volume > 0 ? 'Bisukan (M)' : 'Suarakan (M)',
+                              icon: Icon(
+                                _volume == 0
+                                    ? Icons.volume_off
+                                    : (_volume < 50
+                                        ? Icons.volume_down
+                                        : Icons.volume_up),
+                                color: Colors.white,
+                                size: 20,
+                              ),
+                              onPressed: () {
+                                final next = _volume > 0
+                                    ? 0.0
+                                    : (_lastNonZeroVolume > 0
+                                        ? _lastNonZeroVolume
+                                        : 100.0);
+                                _setVolume(next);
+                              },
+                            ),
+                            SizedBox(
+                              width: 96,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 3,
+                                  thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 5.5,
+                                  ),
+                                  overlayShape: const RoundSliderOverlayShape(
+                                    overlayRadius: 10,
+                                  ),
+                                ),
+                                child: Slider(
+                                  padding: EdgeInsets.zero,
+                                  value: _volume,
+                                  min: VideoAudioService.minVolume,
+                                  max: VideoAudioService.maxVolume,
+                                  activeColor: _volume > 100
+                                      ? Colors.amberAccent
+                                      : Colors.white,
+                                  inactiveColor: Colors.white30,
+                                  onChanged: (v) => _setVolume(v),
+                                ),
+                              ),
+                            ),
+                            if (_volume > 100) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                '${_volume.round()}%',
+                                style: const TextStyle(
+                                  color: Colors.amberAccent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 10),
                             Text(
                               _duration > Duration.zero
                                   ? '${_formatDuration(_position)} / ${_formatDuration(_duration)} (-${_formatDuration(_duration - _position)})'
@@ -1398,61 +1604,6 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                               style: const TextStyle(color: Colors.white, fontSize: 12),
                             ),
                             const Spacer(),
-                            IconButton(
-                              tooltip: _volume > 0 ? 'Bisukan' : 'Suarakan',
-                              icon: Icon(
-                                _volume == 0 ? Icons.volume_off : Icons.volume_up,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                              onPressed: () {
-                                final next = _volume > 0 ? 0.0 : 100.0;
-                                _player.setVolume(next);
-                                setState(() => _volume = next);
-                              },
-                            ),
-                            SizedBox(
-                              width: 85,
-                              child: Slider(
-                                value: _volume,
-                                min: 0,
-                                max: 100,
-                                activeColor: Colors.white,
-                                inactiveColor: Colors.white30,
-                                onChanged: (v) {
-                                  _player.setVolume(v);
-                                  setState(() => _volume = v);
-                                },
-                              ),
-                            ),
-                            PopupMenuButton<double>(
-                              tooltip: 'Kecepatan Putar',
-                              initialValue: _rate,
-                              onSelected: (r) {
-                                _player.setRate(r);
-                                setState(() => _rate = r);
-                                _emitPlaybackInfo();
-                              },
-                              itemBuilder: (_) => const [
-                                PopupMenuItem(value: 0.5, child: Text('0.5x')),
-                                PopupMenuItem(value: 0.75, child: Text('0.75x')),
-                                PopupMenuItem(value: 1.0, child: Text('1.0x (Normal)')),
-                                PopupMenuItem(value: 1.25, child: Text('1.25x')),
-                                PopupMenuItem(value: 1.5, child: Text('1.5x')),
-                                PopupMenuItem(value: 2.0, child: Text('2.0x')),
-                              ],
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                child: Text(
-                                  '${_rate}x',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ),
-                            ),
                             if (_hasSubtitleFeature)
                               IconButton(
                                 tooltip: 'Pengaturan Subtitle (C untuk ON/OFF)',
@@ -1464,22 +1615,126 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
                                 ),
                                 onPressed: _openSubtitleSettings,
                               ),
-                            IconButton(
-                              tooltip: 'Upscaling Video: $_upscalerStatusLabel (U)',
-                              icon: Icon(
-                                _activeUpscalerMode != 'off'
-                                    ? Icons.auto_awesome
-                                    : Icons.auto_awesome_outlined,
-                                color: _activeUpscalerMode != 'off'
-                                    ? Colors.amberAccent
-                                    : Colors.white54,
+                            PopupMenuButton<String>(
+                              tooltip: 'Pengaturan Pemutar',
+                              onOpened: () => _hideTimer?.cancel(),
+                              onCanceled: _scheduleHideControls,
+                              onSelected: (choice) {
+                                switch (choice) {
+                                  case 'audio':
+                                    _openAudioSettings();
+                                    break;
+                                  case 'speed':
+                                    _openSpeedDialog();
+                                    break;
+                                  case 'upscaler':
+                                    _openUpscalerSettings();
+                                    break;
+                                  case 'scale':
+                                    _cycleBoxFit();
+                                    break;
+                                }
+                              },
+                              itemBuilder: (menuContext) {
+                                final menuTheme = Theme.of(menuContext);
+                                PopupMenuItem<String> buildItem({
+                                  required String value,
+                                  required IconData icon,
+                                  required String title,
+                                  required String subtitle,
+                                  bool active = false,
+                                }) {
+                                  return PopupMenuItem<String>(
+                                    value: value,
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          icon,
+                                          size: 20,
+                                          color: active
+                                              ? menuTheme.colorScheme.primary
+                                              : menuTheme.colorScheme.onSurfaceVariant,
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Text(
+                                            title,
+                                            style: menuTheme.textTheme.bodyMedium,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Text(
+                                          subtitle,
+                                          style: menuTheme.textTheme.bodySmall?.copyWith(
+                                            color: active
+                                                ? menuTheme.colorScheme.primary
+                                                : menuTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight: active
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }
+
+                                return [
+                                  buildItem(
+                                    value: 'audio',
+                                    icon: Icons.graphic_eq,
+                                    title: 'Audio & Boost',
+                                    subtitle: VideoAudioService.modeLabel(_audioMode),
+                                    active: _audioMode != AudioEnhancementMode.off ||
+                                        _volume > 100,
+                                  ),
+                                  buildItem(
+                                    value: 'speed',
+                                    icon: Icons.speed,
+                                    title: 'Kecepatan Putar',
+                                    subtitle: '${_rate}x',
+                                    active: (_rate - 1.0).abs() > 0.001,
+                                  ),
+                                  buildItem(
+                                    value: 'upscaler',
+                                    icon: Icons.auto_awesome_outlined,
+                                    title: 'Upscaling Video',
+                                    subtitle: _upscalerStatusLabel,
+                                    active: _activeUpscalerMode != 'off',
+                                  ),
+                                  buildItem(
+                                    value: 'scale',
+                                    icon: Icons.aspect_ratio,
+                                    title: 'Mode Skala',
+                                    subtitle: _boxFit.name,
+                                    active: _boxFit != BoxFit.contain,
+                                  ),
+                                ];
+                              },
+                              icon: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  const Icon(
+                                    Icons.settings_outlined,
+                                    color: Colors.white,
+                                  ),
+                                  if (_audioMode != AudioEnhancementMode.off ||
+                                      _activeUpscalerMode != 'off' ||
+                                      (_rate - 1.0).abs() > 0.001)
+                                    Positioned(
+                                      top: -1,
+                                      right: -1,
+                                      child: Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: const BoxDecoration(
+                                          color: Colors.amberAccent,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
-                              onPressed: _openUpscalerSettings,
-                            ),
-                            IconButton(
-                              tooltip: 'Mode Skala (${_boxFit.name})',
-                              icon: const Icon(Icons.aspect_ratio, color: Colors.white),
-                              onPressed: _cycleBoxFit,
                             ),
                             if (Platform.isWindows)
                               IconButton(

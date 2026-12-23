@@ -16,6 +16,7 @@ import '../../services/history_control.dart';
 import '../../services/hls_proxy_server.dart';
 import '../../services/subtitle_parser.dart';
 import '../../services/translate_service.dart';
+import '../../services/video_audio_service.dart';
 import '../../state/app_overlays.dart';
 import '../../widgets/network_image_box.dart';
 import '../detail/detail_shared.dart';
@@ -499,6 +500,8 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
             onPreviousEpisode: d.prev != null
                 ? () => _openEpisode(d.prev!, 'Episode Sebelumnya')
                 : null,
+            audioProfilePrefKey: 'filmAudioPreset',
+            defaultAudioMode: AudioEnhancementMode.filmDialogue,
           )
         : Container(
             color: Colors.black,
@@ -886,6 +889,8 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
                             if (info != null && info.buffer > Duration.zero)
                               ('Buffer', _formatDuration(info.buffer)),
                             if (info != null) ('Upscaler', info.upscalerLabel),
+                            if (info != null)
+                              ('Audio', '${info.audioLabel} (${info.volume.round()}%)'),
                             (
                               'Server Streaming',
                               _serverMode == FilmServerMode.server
