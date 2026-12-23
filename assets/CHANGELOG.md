@@ -1,3 +1,13 @@
+# v0.1.4 - (23-Desember-2026)
+## ✨ Yang Baru
+- **Normalisasi Audio Film & Volume Boost hingga 200%**: Pemutar video kini dilengkapi pengaturan audio (`Pengaturan Audio` lewat menu Pengaturan atau pintasan `A`) dengan tiga mode (**Normal**, **Normalisasi Film** memakai `dynaudnorm` + downmix stereo untuk memperjelas dialog film tanpa membuat efek keras pecah, dan **Mode Malam** dengan kompresi lebih kuat serta limiter), plus boost volume perangkat lunak hingga 200% lengkap dengan preset cepat (`100%`, `150%`, `200%`) dan tombol reset. Mode **Normalisasi Film** aktif otomatis sebagai bawaan pada pemutar film.
+## ⚡ Peningkatan
+- **Tata Letak Control Bar Pemutar Lebih Rapi**:
+  - Slider volume diperbaiki proporsinya agar sejajar dengan seek bar, dipindahkan ke sisi kiri bersama kontrol pemutaran, dan persentase volume hanya tampil saat boost (`> 100%`).
+  - Kontrol pengaturan sekunder (**Audio & Boost**, **Kecepatan Putar**, **Upscaling Video**, dan **Mode Skala**) diringkas ke satu tombol menu **Pengaturan** di sisi kanan lengkap dengan titik indikator status aktif.
+  - Status audio aktif kini juga ditampilkan di overlay info pemutar (`I`) dan kartu informasi stream film.
+## 🛠️ Diperbaiki
+- Menyelaraskan daftar **Pintasan Pemutar Video** agar cocok 1:1 dengan seluruh pintasan keyboard dan mouse yang aktif di pemutar (`S`, `A`, `C`, `U`, `P`, `Esc`, `Klik`, serta batas volume `↑ / ↓` hingga 200%).
 # v0.1.3 - (22-Desember-2026)
 ## ✨ Yang Baru
 - **Antrean & Persistensi Unduhan**: Daftar unduhan kini tersimpan otomatis di database lokal (tidak hilang saat aplikasi ditutup; tugas aktif/antrean dipulihkan sebagai dijeda) lengkap dengan batas unduhan bersamaan (default 3, dapat diatur 1–5 tugas) serta pengaturan folder unduhan default langsung di menu Pengaturan.
