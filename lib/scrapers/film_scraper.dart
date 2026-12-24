@@ -1227,9 +1227,62 @@ class FilmScraper {
     );
   }
 
+  static String _formatBandwidthLabel(int bw) {
+    if (bw <= 0) return 'Auto';
+    if (bw >= 1000000) {
+      final mbps = (bw / 1000000).toStringAsFixed(1);
+      final cleaned = mbps.endsWith('.0') ? mbps.substring(0, mbps.length - 2) : mbps;
+      return '$cleaned Mbps';
+    }
+    final kbps = (bw / 1000).round();
+    if (kbps < 1) return '$bw bps';
+    return '$kbps kbps';
+  }
+
+  static String _estimateResolutionFromBandwidth(int bw) {
+    if (bw <= 0) return 'Auto';
+    if (bw < 80000) return _formatBandwidthLabel(bw);
+    if (bw <= 400000) return '360p';
+    if (bw <= 1050000) return '720p';
+    if (bw <= 6000000) return '1080p';
+    return _formatBandwidthLabel(bw);
+  }
+
+  static Map<int, String> _computeStreamInfLabels(List<String> lines) {
+    final entries = <({int index, int bw, String baseName})>[];
+    final counts = <String, int>{};
+
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (!line.contains('#EXT-X-STREAM-INF')) continue;
+      final bwStr = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line)?.group(1) ?? '0';
+      final bw = int.tryParse(bwStr) ?? 0;
+      final resStr = RegExp(r'RESOLUTION=(\d+x\d+)').firstMatch(line)?.group(1) ?? 'Unknown';
+      final explicitName = RegExp(r'NAME="([^"]+)"').firstMatch(line)?.group(1);
+      final baseName = explicitName ??
+          (resStr != 'Unknown' ? resStr : _estimateResolutionFromBandwidth(bw));
+      entries.add((index: i, bw: bw, baseName: baseName));
+      counts[baseName] = (counts[baseName] ?? 0) + 1;
+    }
+
+    final labels = <int, String>{};
+    for (final entry in entries) {
+      final isDuplicate = (counts[entry.baseName] ?? 0) > 1;
+      if (isDuplicate && entry.bw > 0) {
+        final bwLabel = _formatBandwidthLabel(entry.bw);
+        labels[entry.index] =
+            entry.baseName == bwLabel ? entry.baseName : '${entry.baseName} ($bwLabel)';
+      } else {
+        labels[entry.index] = entry.baseName;
+      }
+    }
+    return labels;
+  }
+
   static List<HlsVariant> resolveMasterPlaylist(String content, String masterUrl) {
     if (!content.contains('#EXT-X-STREAM-INF')) return [];
     final lines = content.split('\n');
+    final labels = _computeStreamInfLabels(lines);
     final variants = <HlsVariant>[];
     final masterUri = Uri.parse(masterUrl);
 
@@ -1238,8 +1291,7 @@ class FilmScraper {
       if (line.contains('#EXT-X-STREAM-INF')) {
         final bwStr = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line)?.group(1) ?? '0';
         final resStr = RegExp(r'RESOLUTION=(\d+x\d+)').firstMatch(line)?.group(1) ?? 'Unknown';
-        final nameStr = RegExp(r'NAME="([^"]+)"').firstMatch(line)?.group(1) ??
-            (resStr != 'Unknown' ? resStr : 'Auto');
+        final nameStr = labels[i] ?? 'Auto';
         int j = i + 1;
         while (j < lines.length &&
             (lines[j].trim().isEmpty || lines[j].trim().startsWith('#'))) {
@@ -1264,18 +1316,30 @@ class FilmScraper {
   static String filterManifestByResolution(String manifest, String targetRes) {
     if (targetRes.isEmpty || targetRes == 'Auto') return manifest;
     final lines = manifest.split('\n');
+    final labels = _computeStreamInfLabels(lines);
     final result = <String>[];
     bool skipNextLine = false;
+    int matchedCount = 0;
 
     for (int i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
       if (line.isEmpty) continue;
       if (skipNextLine) {
-        skipNextLine = false;
-        continue;
+        if (!line.startsWith('#')) {
+          skipNextLine = false;
+          continue;
+        }
+        if (line.startsWith('#EXT-X-STREAM-INF')) {
+          skipNextLine = false;
+        } else {
+          continue;
+        }
       }
       if (line.startsWith('#EXT-X-STREAM-INF')) {
-        if (line.contains('NAME="$targetRes"') || line.contains('RESOLUTION=$targetRes')) {
+        if (line.contains('NAME="$targetRes"') ||
+            line.contains('RESOLUTION=$targetRes') ||
+            labels[i] == targetRes) {
+          matchedCount++;
           result.add(line);
         } else {
           skipNextLine = true;
@@ -1284,6 +1348,7 @@ class FilmScraper {
         result.add(line);
       }
     }
+    if (matchedCount == 0) return manifest;
     return result.join('\n');
   }
 

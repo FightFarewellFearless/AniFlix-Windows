@@ -539,7 +539,9 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
         );
     final resDetails = [
       _effectiveRes,
-      if (matchedVariant != null && matchedVariant.resolution.isNotEmpty)
+      if (matchedVariant != null &&
+          matchedVariant.resolution.isNotEmpty &&
+          matchedVariant.resolution != 'Unknown')
         matchedVariant.resolution,
       if (matchedVariant != null && matchedVariant.bw > 0)
         _formatBitrate(matchedVariant.bw),

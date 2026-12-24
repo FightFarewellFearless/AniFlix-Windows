@@ -156,6 +156,99 @@ https://cdn.example.com/high/index.m3u8''';
       expect(filtered, isNot(contains('NAME="480p"')));
     });
 
+    test('resolveMasterPlaylist estimates labels from bandwidth when NAME and RESOLUTION are absent', () {
+      const bandwidthOnlyMaster = '''#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-STREAM-INF:BANDWIDTH=153985
+data-533972.json
+#EXT-X-STREAM-INF:BANDWIDTH=637234
+data-867494.json''';
+
+      final variants = FilmScraper.resolveMasterPlaylist(
+        bandwidthOnlyMaster,
+        'https://cdn.example.com/hls/master.m3u8',
+      );
+      expect(variants.length, equals(2));
+      expect(variants[0].name, equals('720p'));
+      expect(variants[0].bw, equals(637234));
+      expect(variants[0].resolution, equals('Unknown'));
+      expect(variants[0].url, equals('https://cdn.example.com/hls/data-867494.json'));
+      expect(variants[1].name, equals('360p'));
+      expect(variants[1].bw, equals(153985));
+      expect(variants[1].resolution, equals('Unknown'));
+      expect(variants[1].url, equals('https://cdn.example.com/hls/data-533972.json'));
+    });
+
+    test('resolveMasterPlaylist covers 3-tier CDN encoding and out-of-range bandwidths', () {
+      const rangeMaster = '''#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=48000
+v0.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=167000
+v1.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=684000
+v2.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1450000
+v3.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=12500000
+v4.m3u8''';
+
+      final variants = FilmScraper.resolveMasterPlaylist(
+        rangeMaster,
+        'https://cdn.example.com/master.m3u8',
+      );
+      expect(
+        variants.map((v) => v.name).toList(),
+        equals(['12.5 Mbps', '1080p', '720p', '360p', '48 kbps']),
+      );
+    });
+
+    test('resolveMasterPlaylist disambiguates duplicate estimated buckets', () {
+      const dupMaster = '''#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=550000
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000
+mid.m3u8''';
+
+      final variants = FilmScraper.resolveMasterPlaylist(
+        dupMaster,
+        'https://cdn.example.com/master.m3u8',
+      );
+      expect(
+        variants.map((v) => v.name).toList(),
+        equals(['720p (900 kbps)', '720p (550 kbps)']),
+      );
+    });
+
+    test('filterManifestByResolution supports estimated labels and falls back when unmatched', () {
+      const bandwidthOnlyMaster = '''#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-STREAM-INF:BANDWIDTH=153985
+data-533972.json
+#EXT-X-STREAM-INF:BANDWIDTH=637234
+data-867494.json''';
+
+      final only720p = FilmScraper.filterManifestByResolution(bandwidthOnlyMaster, '720p');
+      expect(only720p, contains('data-867494.json'));
+      expect(only720p, isNot(contains('data-533972.json')));
+
+      final only360p = FilmScraper.filterManifestByResolution(bandwidthOnlyMaster, '360p');
+      expect(only360p, contains('data-533972.json'));
+      expect(only360p, isNot(contains('data-867494.json')));
+
+      const dupMaster = '''#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=550000
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000
+mid.m3u8''';
+
+      final onlyLow = FilmScraper.filterManifestByResolution(dupMaster, '720p (550 kbps)');
+      expect(onlyLow, contains('low.m3u8'));
+      expect(onlyLow, isNot(contains('mid.m3u8')));
+
+      final unmatched = FilmScraper.filterManifestByResolution(bandwidthOnlyMaster, '1080p');
+      expect(unmatched, equals(bandwidthOnlyMaster));
+    });
+
     test('rewriteManifestToLocalProxy rewrites segment URLs to localhost proxy', () {
       const mediaPlaylist = '''#EXTM3U
 #EXTINF:6.0,
