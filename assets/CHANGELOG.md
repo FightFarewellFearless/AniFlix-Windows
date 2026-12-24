@@ -1,3 +1,6 @@
+# v0.1.5 (24-Desember-2026)
+## Diperbaiki
+- [Film] Pemilihan resolusi yang hanya punya 1 pilihan yaitu 'Auto' atau terdapat 3 'Auto'
 # v0.1.4 - (23-Desember-2026)
 ## ✨ Yang Baru
 - **Normalisasi Audio Film & Volume Boost hingga 200%**: Pemutar video kini dilengkapi pengaturan audio (`Pengaturan Audio` lewat menu Pengaturan atau pintasan `A`) dengan tiga mode (**Normal**, **Normalisasi Film** memakai `dynaudnorm` + downmix stereo untuk memperjelas dialog film tanpa membuat efek keras pecah, dan **Mode Malam** dengan kompresi lebih kuat serta limiter), plus boost volume perangkat lunak hingga 200% lengkap dengan preset cepat (`100%`, `150%`, `200%`) dan tombol reset. Mode **Normalisasi Film** aktif otomatis sebagai bawaan pada pemutar film.
