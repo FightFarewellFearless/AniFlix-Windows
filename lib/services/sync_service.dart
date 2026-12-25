@@ -425,21 +425,25 @@ class SyncService extends ChangeNotifier {
 
   Future<void> updateAutoSync(bool enabled) async {
     await init();
-    if (_config == null) return;
-    _config!.autoSync = enabled;
+    final config = _config;
+    if (config == null) return;
+    config.autoSync = enabled;
     if (!enabled) _clearDebounceTimer();
     await _persistState();
+    if (_config != config) return;
     notifyListeners();
   }
 
   Future<void> updateScopes(SyncScopes nextScopes) async {
     await init();
-    if (_config == null) return;
-    _config!.scopes = nextScopes;
-    _config!.dirty = true;
+    final config = _config;
+    if (config == null) return;
+    config.scopes = nextScopes;
+    config.dirty = true;
     await _persistState();
+    if (_config != config) return;
     notifyListeners();
-    if (_config!.autoSync) _scheduleDebouncedSync();
+    if (config.autoSync) _scheduleDebouncedSync();
   }
 
   Future<void> unlink() async {

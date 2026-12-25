@@ -507,16 +507,14 @@ void main() {
 
       await tester.tap(find.text('Tampilkan Kode Pairing'));
       await tester.pump();
-      await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
-      await tester.pump();
-
-      expect(find.text('Kode Pairing Perangkat'), findsOneWidget);
       final codeFinder = find.byWidgetPredicate(
         (w) =>
             w is SelectableText &&
             RegExp(r'^[A-Z2-9]{4}-[A-Z2-9]{4}$').hasMatch(w.data ?? ''),
       );
+      await _pumpUntil(tester, () => codeFinder.evaluate().isNotEmpty);
+
+      expect(find.text('Kode Pairing Perangkat'), findsOneWidget);
       expect(codeFinder, findsOneWidget);
 
       await tester.tap(find.byTooltip('Salin kode pairing'));
@@ -531,6 +529,9 @@ void main() {
     });
 
     testWidgets('join validation, linked toggles, unlink confirmation, and error retry state work', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
       final server = _FakeSyncServer(nowMs: 1750000000000);
       final roomCreds = SyncCrypto.generateRoomCredentials();
       const seedCode = 'K7M9P4X2';
@@ -582,32 +583,51 @@ void main() {
       await tester.enterText(find.byType(TextField), seedCode);
       await tester.tap(find.text('Tautkan Perangkat'));
       await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+      await _pumpUntil(
+        tester,
+        () => SyncService.instance.isLinked && find.text('Tautan aktif').evaluate().isNotEmpty,
+      );
       await tester.pumpAndSettle();
       expect(find.text('Tautan aktif'), findsOneWidget);
 
       // Manual sync, auto-sync toggle, and settings scope toggle all respond.
+      DialogManager.messengerKey.currentState?.clearSnackBars();
+      await tester.pump();
       await tester.tap(find.text('Sinkronkan Sekarang'));
       await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await _pumpUntil(tester, () => SyncService.instance.status != SyncStatus.syncing);
       await tester.pumpAndSettle();
       expect(SyncService.instance.isLinked, isTrue);
 
+      DialogManager.messengerKey.currentState?.clearSnackBars();
+      await tester.pumpAndSettle();
       final autoSyncTile = find.widgetWithText(SwitchListTile, 'Sinkronisasi Otomatis');
       expect(SyncService.instance.autoSync, isTrue);
+      final writesBeforeAutoSync = DatabaseManager.instance.debugDiskWriteCount;
       await tester.ensureVisible(autoSyncTile);
       await tester.tap(autoSyncTile);
       await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 150)));
+      await _pumpUntil(
+        tester,
+        () =>
+            SyncService.instance.autoSync == false &&
+            DatabaseManager.instance.debugDiskWriteCount > writesBeforeAutoSync,
+      );
       await tester.pumpAndSettle();
       expect(SyncService.instance.autoSync, isFalse);
 
       final settingsScopeTile = find.widgetWithText(SwitchListTile, 'Pengaturan umum');
       expect(SyncService.instance.scopes.settings, isFalse);
+      final writesBeforeScope = DatabaseManager.instance.debugDiskWriteCount;
       await tester.ensureVisible(settingsScopeTile);
       await tester.tap(settingsScopeTile);
       await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 150)));
+      await _pumpUntil(
+        tester,
+        () =>
+            SyncService.instance.scopes.settings == true &&
+            DatabaseManager.instance.debugDiskWriteCount > writesBeforeScope,
+      );
       await tester.pumpAndSettle();
       expect(SyncService.instance.scopes.settings, isTrue);
 
@@ -628,14 +648,36 @@ void main() {
       await tester.tap(unlinkBtn);
       await tester.pumpAndSettle();
       expect(find.text('Putuskan tautan perangkat ini?'), findsOneWidget);
+      final writesBeforeUnlink = DatabaseManager.instance.debugDiskWriteCount;
       await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Putuskan Tautan')));
       await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 150)));
+      await _pumpUntil(
+        tester,
+        () =>
+            !SyncService.instance.isLinked &&
+            DatabaseManager.instance.debugDiskWriteCount > writesBeforeUnlink &&
+            find.text('Belum tertaut').evaluate().isNotEmpty,
+      );
       await tester.pumpAndSettle();
       expect(find.text('Belum tertaut'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
+}
+
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) {
+      break;
+    }
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+    await tester.pump();
+  }
 }
 
 class _FailingSyncClient extends http.BaseClient {
