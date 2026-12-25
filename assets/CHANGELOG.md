@@ -1,3 +1,11 @@
+# v0.2.0 - (25-Desember-2026)
+## ✨ Yang Baru
+- **Sinkronisasi Perangkat (Cross-Device Sync)**: Kini bisa menyinkronkan data secara terenkripsi *end-to-end* antar perangkat AniFlix (Windows & Android) menggunakan kode pairing.
+  - Dilengkapi bagian **Sinkronisasi Perangkat** di menu **Pengaturan** dengan pilihan cakupan data (riwayat tonton & baca, tonton nanti, riwayat pencarian, dan pengaturan umum) serta dialog pemilihan penggabungan data awal saat kedua perangkat sudah memiliki data.
+  - Tombol sinkronisasi cepat lengkap dengan indikator status ditambahkan di tab **Saya**, disertai sinkronisasi otomatis saat aplikasi dibuka dan ketika ada perubahan riwayat, tonton nanti, pencarian, atau pengaturan.
+## ⚡ Peningkatan
+- **Lebih Hemat Penulisan SSD saat Sinkronisasi**: Pengecekan sinkronisasi ketika data sudah terbaru (*no-op*) tidak lagi menulis ulang metadata ke disk, menghindari penulisan SSD yang tidak perlu.
+- **[Film] Dukungan `progressToken` & Pembaruan Token Streaming**: Memperbarui `FilmScraper` dan `HlsProxyServer` dengan dukungan `progressToken`, validasi URL redeem, serta manajemen pembaruan klaim dan rotasi token yang lebih andal agar pemutaran dan unduhan film tidak terputus akibat token kedaluwarsa.
 # v0.1.5 (24-Desember-2026)
 ## Diperbaiki
 - [Film] Pemilihan resolusi yang hanya punya 1 pilihan yaitu 'Auto' atau terdapat 3 'Auto'
