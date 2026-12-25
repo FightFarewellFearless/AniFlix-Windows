@@ -50,6 +50,8 @@ String buildVortexBridgeStreamUrl(FilmDetailStream data, String resolution) {
       'redeemUrl': data.redeemUrl!,
     if (data.claim != null && data.claim!.isNotEmpty) 'claim': data.claim!,
     if (data.renewalToken.isNotEmpty) 'renewalToken': data.renewalToken,
+    if (data.progressToken != null && data.progressToken!.isNotEmpty)
+      'progressToken': data.progressToken!,
     if (data.claimExpiresAt > 0) 'claimExpiresAt': data.claimExpiresAt.toString(),
     if (data.expiresTokenAt > 0) 'expiresTokenAt': data.expiresTokenAt.toString(),
     if (data.didCookie != null && data.didCookie!.isNotEmpty) 'didCookie': data.didCookie!,
@@ -70,6 +72,8 @@ String buildVortexBridgeDownloadUrl(FilmDetailStream data) {
     if (data.claim != null) 'claim': data.claim,
     if (data.redeemUrl != null) 'redeemUrl': data.redeemUrl,
     'renewalToken': data.renewalToken,
+    if (data.progressToken != null && data.progressToken!.isNotEmpty)
+      'progressToken': data.progressToken,
     'claimExpiresAt': data.claimExpiresAt,
     'expiresTokenAt': data.expiresTokenAt,
     if (data.didCookie != null) 'didCookie': data.didCookie,

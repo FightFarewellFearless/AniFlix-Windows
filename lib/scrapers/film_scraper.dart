@@ -38,7 +38,14 @@ class FilmScraper {
   static const String filmBaseUrl = 'https://$filmDomain';
   static String? _didCookie;
 
-  static const String _authClientVersion = '1.9.1';
+  static const String _authClientVersion = '1.10.0';
+  static const String authClientVersion = _authClientVersion;
+  static const int proactiveRenewThresholdSec = 120;
+  static const int claimRenewThresholdSec = 60;
+  static const Set<String> _nonRecoverableAuthReasons = {
+    'bad-signature',
+    'wrong-prefix',
+  };
   static const String _authIdentifier = 'notarealnamehuh1@proton.me';
   static const String _authPassword = 'fryraja321';
 
@@ -61,6 +68,7 @@ class FilmScraper {
       RegExp(r'^[a-f0-9]{64}$', caseSensitive: false);
 
   static int _serverTimeOffsetMs = 0;
+  static int _deviceBannedUntilMs = 0;
   static String? _cachedSessionEpoch;
   static String? _cachedRefreshRecovery;
   static String? _cachedClientFp;
@@ -84,6 +92,90 @@ class FilmScraper {
 
   static int _getServerNowMs() =>
       DateTime.now().millisecondsSinceEpoch + _serverTimeOffsetMs;
+
+  static int getServerNowSeconds() => _getServerNowMs() ~/ 1000;
+
+  static bool isExternalPentosRedeemUrl(String? redeemUrl) {
+    if (redeemUrl == null || !redeemUrl.startsWith('http')) return false;
+    final uri = Uri.tryParse(redeemUrl);
+    if (uri == null || uri.host.isEmpty) return false;
+    final host = uri.host.toLowerCase();
+    return host == 'em.kryptonitedot.com' ||
+        host == 'majorplay.net' ||
+        host.endsWith('.majorplay.net') ||
+        RegExp(r'^/api/play/?$').hasMatch(uri.path);
+  }
+
+  static String resolveApiBaseOrigin(String? redeemUrl) {
+    if (redeemUrl != null &&
+        redeemUrl.startsWith('http') &&
+        !isExternalPentosRedeemUrl(redeemUrl)) {
+      final parsed = Uri.tryParse(redeemUrl);
+      if (parsed != null && parsed.hasScheme && parsed.host.isNotEmpty) {
+        return parsed.origin;
+      }
+    }
+    return filmBaseUrl;
+  }
+
+  static String normalizeRedeemUrl(
+    String? redeemUrl, {
+    String baseOrigin = filmBaseUrl,
+  }) {
+    var target = (redeemUrl ?? '').trim();
+    if (target.isEmpty) {
+      target = '/api/watch/session/redeem';
+    }
+    if (!target.startsWith('http')) {
+      if (!target.startsWith('/api/') && target.startsWith('/watch/')) {
+        target = '/api$target';
+      }
+      target = '$baseOrigin${target.startsWith('/') ? '' : '/'}$target';
+    }
+    return target;
+  }
+
+  static bool isSameOriginRedeemUrl(
+    String targetUrl, {
+    String baseOrigin = filmBaseUrl,
+  }) {
+    try {
+      return Uri.parse(targetUrl).origin == Uri.parse(baseOrigin).origin;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static bool isRecoverablePlaybackStatus(
+    int statusCode,
+    Map<String, String> headers,
+  ) {
+    if (statusCode != 401 && statusCode != 403 && statusCode != 410) {
+      return false;
+    }
+    String? reason;
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == 'x-auth-reason') {
+        reason = entry.value.trim().toLowerCase();
+        break;
+      }
+    }
+    if (reason != null && _nonRecoverableAuthReasons.contains(reason)) {
+      return false;
+    }
+    return true;
+  }
+
+  static Uri syncPlaybackUrlToken(String rawUrl, String? token) {
+    var uri = Uri.parse(rawUrl);
+    if (token == null || token.isEmpty) return uri;
+    final qp = Map<String, String>.from(uri.queryParameters);
+    qp['t'] = token;
+    if (uri.path.startsWith('/v/')) {
+      qp['pm'] = 'browser';
+    }
+    return uri.replace(queryParameters: qp);
+  }
 
   static String _generateRandomHex([int bytes = 16]) {
     final rng = Random.secure();
@@ -458,6 +550,9 @@ class FilmScraper {
     }
 
     Future<bool> runLogin(bool replaceSessions) async {
+      if (DateTime.now().millisecondsSinceEpoch < _deviceBannedUntilMs) {
+        return false;
+      }
       const loginUrl = '$filmBaseUrl/api/auth/login';
       final fp = await _getClientFingerprint();
       final res = await FilmWebBridgeService.instance.fetch(
@@ -475,6 +570,7 @@ class FilmScraper {
       _syncServerTime(res.dateHeader);
 
       if (res.statusCode >= 200 && res.statusCode < 300) {
+        _deviceBannedUntilMs = 0;
         await _rotateSessionEpoch();
         return true;
       }
@@ -487,8 +583,15 @@ class FilmScraper {
         }
       } catch (_) {}
 
-      if (body?['code'] == 'AUTH_DEVICE_LIMIT_REACHED' && !replaceSessions) {
+      if (res.statusCode == 409 &&
+          body?['code'] == 'AUTH_DEVICE_LIMIT_REACHED' &&
+          !replaceSessions) {
         return runLogin(true);
+      }
+
+      if (res.statusCode == 403 && body?['code'] == 'DEVICE_BANNED') {
+        _deviceBannedUntilMs =
+            DateTime.now().millisecondsSinceEpoch + 5 * 60 * 1000;
       }
 
       return false;
@@ -887,7 +990,13 @@ class FilmScraper {
 
       List<HlsVariant> variants = [];
       try {
-        final manifestContent = await _fetchPage(streamUrl);
+        final manifestContent = await _fetchPage(
+          streamUrl,
+          headers: {
+            'Origin': filmBaseUrl,
+            'Referer': '$filmBaseUrl/',
+          },
+        );
         variants = resolveMasterPlaylist(manifestContent, streamUrl);
       } catch (_) {}
 
@@ -942,6 +1051,7 @@ class FilmScraper {
             : null,
         variants: variants,
         renewalToken: (claimApi['renewalToken'] as String?) ?? '',
+        progressToken: claimApi['progressToken'] as String?,
         claimExpiresAt: (claimApi['claimExpiresAt'] as num?)?.toInt() ?? 0,
         expiresTokenAt: (redeemApi['expiresAt'] as num?)?.toInt() ?? 0,
         didCookie: did,
@@ -1005,6 +1115,7 @@ class FilmScraper {
       backgroundImage: 'https://image.tmdb.org/t/p/w780${api['backdropPath'] ?? ''}',
       variants: variants,
       renewalToken: (claimApi['renewalToken'] as String?) ?? '',
+      progressToken: claimApi['progressToken'] as String?,
       claimExpiresAt: (claimApi['claimExpiresAt'] as num?)?.toInt() ?? 0,
       expiresTokenAt: (redeemApi['expiresAt'] as num?)?.toInt() ?? 0,
       didCookie: did,
@@ -1042,14 +1153,25 @@ class FilmScraper {
   static Future<Map<String, dynamic>> _claimSession(
     Map<String, dynamic> playInfo, {
     String? presetToken,
+    bool Function()? isCancelled,
   }) async {
     await ensureFilmAuthSession().catchError((_) => false);
     final verification = playInfo['verification'] as Map<String, dynamic>?;
     String? nextPreset = presetToken;
+    int verificationSolves = 0;
+    bool retriedAuth = false;
 
-    for (int attempt = 0; attempt < 2; attempt++) {
+    for (int attempt = 0; attempt < 12; attempt++) {
+      if (isCancelled?.call() == true) {
+        throw Exception('Aborted');
+      }
+
       String? token = nextPreset;
       if (token == null && verification != null) {
+        if (verificationSolves >= 2) {
+          throw Exception('Verifikasi pemutaran gagal, silakan coba lagi');
+        }
+        verificationSolves++;
         token = await TurnstileService.instance.solve(
           siteKey: verification['siteKey'] as String,
           action: (verification['action'] as String?) ?? 'play',
@@ -1067,21 +1189,36 @@ class FilmScraper {
         },
         body: jsonEncode({
           'gateToken': playInfo['gateToken'],
-          'verificationToken': ?token,
+          if (token != null && token.isNotEmpty) 'verificationToken': token,
         }),
         timeout: const Duration(seconds: 30),
       );
 
       _syncServerTime(res.dateHeader);
 
-      if (res.statusCode == 401 && attempt == 0) {
+      if (res.statusCode == 401 && !retriedAuth) {
+        retriedAuth = true;
+        if (token != null && token.isNotEmpty) {
+          nextPreset = token;
+        }
         await ensureFilmAuthSession(forceRefresh: true)
             .catchError((_) => false);
         continue;
       }
 
       if (res.statusCode >= 200 && res.statusCode < 300) {
-        return jsonDecode(res.body) as Map<String, dynamic>;
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        final kind = decoded['kind']?.toString();
+        if (kind == 'pentos' || decoded['claim'] != null) {
+          return decoded;
+        }
+        if (token != null && token.isNotEmpty) {
+          nextPreset = token;
+        }
+        final remainingMs = (decoded['remainingMs'] as num?)?.toInt() ?? 1000;
+        final waitMs = min(5000, max(250, remainingMs + 125));
+        await Future<void>.delayed(Duration(milliseconds: waitMs));
+        continue;
       }
 
       Map<String, dynamic>? err;
@@ -1089,9 +1226,27 @@ class FilmScraper {
         err = jsonDecode(res.body) as Map<String, dynamic>;
       } catch (_) {}
 
-      if (res.statusCode == 403 && err?['code'] == 'VERIFICATION_REQUIRED') {
-        if (attempt == 0) continue;
+      final errCode = err?['code']?.toString();
+
+      if (res.statusCode == 403 && errCode == 'VERIFICATION_REQUIRED') {
+        if (verification != null && verificationSolves < 2) {
+          continue;
+        }
         throw Exception('Verifikasi pemutaran gagal, silakan coba lagi');
+      }
+
+      if (errCode == 'PLAYBACK_TITLE_LIMIT') {
+        throw Exception(
+          (err?['error'] as String?) ??
+              'Batas pemutaran judul tercapai, silakan coba lagi nanti',
+        );
+      }
+
+      if (errCode == 'VERIFICATION_UNAVAILABLE') {
+        throw Exception(
+          (err?['error'] as String?) ??
+              'Layanan verifikasi sementara tidak tersedia',
+        );
       }
 
       if (res.statusCode == 403 || res.isChallenge) {
@@ -1105,100 +1260,305 @@ class FilmScraper {
     throw Exception('Verifikasi pemutaran gagal');
   }
 
+  static Future<({int statusCode, Map<String, dynamic>? body})> refreshWatchClaim({
+    required String renewalToken,
+    String? progressToken,
+    String baseOrigin = filmBaseUrl,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    await ensureFilmAuthSession().catchError((_) => false);
+    final endpoint = '$baseOrigin/api/watch/session/refresh-claim';
+    final payload = jsonEncode({
+      'renewalToken': renewalToken,
+      if (progressToken != null && progressToken.isNotEmpty)
+        'progressToken': progressToken,
+    });
+
+    var res = await FilmWebBridgeService.instance.fetch(
+      endpoint,
+      method: 'POST',
+      headers: {
+        'accept': 'application/json, text/plain, */*',
+        'content-type': 'application/json',
+      },
+      body: payload,
+      timeout: timeout,
+    );
+    _syncServerTime(res.dateHeader);
+
+    if (res.statusCode == 401) {
+      final renewed = await ensureFilmAuthSession(forceRefresh: true)
+          .catchError((_) => false);
+      if (renewed) {
+        res = await FilmWebBridgeService.instance.fetch(
+          endpoint,
+          method: 'POST',
+          headers: {
+            'accept': 'application/json, text/plain, */*',
+            'content-type': 'application/json',
+          },
+          body: payload,
+          timeout: timeout,
+        );
+        _syncServerTime(res.dateHeader);
+      }
+    }
+
+    Map<String, dynamic>? body;
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        body = Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+
+    return (statusCode: res.statusCode, body: body);
+  }
+
+  static Future<({int statusCode, bool isClaimExpired, Map<String, dynamic>? body})>
+      redeemWatchClaim({
+    required String claim,
+    required String? redeemUrl,
+    String baseOrigin = filmBaseUrl,
+    Duration timeout = const Duration(seconds: 20),
+    http.Client? externalClient,
+  }) async {
+    final targetRedeem = normalizeRedeemUrl(redeemUrl, baseOrigin: baseOrigin);
+    final sameOrigin = isSameOriginRedeemUrl(targetRedeem, baseOrigin: baseOrigin);
+    final payload = jsonEncode({
+      'claim': claim,
+      'mode': 'browser',
+    });
+
+    int statusCode;
+    String rawBody;
+
+    if (sameOrigin) {
+      await ensureFilmAuthSession().catchError((_) => false);
+      var res = await FilmWebBridgeService.instance.fetch(
+        targetRedeem,
+        method: 'POST',
+        headers: {
+          'accept': 'application/json, text/plain, */*',
+          'content-type': 'application/json',
+        },
+        body: payload,
+        timeout: timeout,
+      );
+      _syncServerTime(res.dateHeader);
+
+      if (res.statusCode == 401) {
+        final renewed = await ensureFilmAuthSession(forceRefresh: true)
+            .catchError((_) => false);
+        if (renewed) {
+          res = await FilmWebBridgeService.instance.fetch(
+            targetRedeem,
+            method: 'POST',
+            headers: {
+              'accept': 'application/json, text/plain, */*',
+              'content-type': 'application/json',
+            },
+            body: payload,
+            timeout: timeout,
+          );
+          _syncServerTime(res.dateHeader);
+        }
+      }
+      statusCode = res.statusCode;
+      rawBody = res.body;
+    } else {
+      final ownClient = externalClient == null;
+      final client = externalClient ?? http.Client();
+      try {
+        final res = await client
+            .post(
+              Uri.parse(targetRedeem),
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store',
+                'Origin': baseOrigin,
+                'Referer': '$baseOrigin/',
+                'User-Agent': FilmWebBridgeService.instance.browserUserAgent,
+              },
+              body: payload,
+            )
+            .timeout(timeout);
+        statusCode = res.statusCode;
+        rawBody = res.body;
+      } finally {
+        if (ownClient) client.close();
+      }
+    }
+
+    Map<String, dynamic>? body;
+    try {
+      final decoded = jsonDecode(rawBody);
+      if (decoded is Map) {
+        body = Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+
+    final isClaimExpired = sameOrigin
+        ? statusCode == 410
+        : (statusCode == 401 || statusCode == 410 || statusCode == 422);
+
+    return (
+      statusCode: statusCode,
+      isClaimExpired: isClaimExpired,
+      body: body,
+    );
+  }
+
   static Future<({Map<String, dynamic> claimApi, Map<String, dynamic> redeemApi})> _redeemVideo(
     Map<String, dynamic> playInfo, {
     void Function(int waitTime, int totalWaitTime)? onWaitTime,
     bool Function()? isCancelled,
   }) async {
-    final unlockAt = (playInfo['unlockAt'] as num?)?.toInt() ?? 0;
-    final serverNow = (playInfo['serverNow'] as num?)?.toInt() ?? 0;
-    final unlockDelayMs = max(0, unlockAt - serverNow);
-    final totalWaitTime = unlockDelayMs ~/ 1000;
-    final startMs = DateTime.now().millisecondsSinceEpoch;
-
-    final verification = playInfo['verification'] as Map<String, dynamic>?;
-    Future<String>? prefetchedToken;
-    if (verification != null && unlockDelayMs <= 240000) {
-      prefetchedToken = TurnstileService.instance.solve(
-        siteKey: verification['siteKey'] as String,
-        action: (verification['action'] as String?) ?? 'play',
-        pageUrl: '$filmBaseUrl/',
+    final playInfoCode = playInfo['code']?.toString();
+    if (playInfoCode == 'PLAYBACK_TITLE_LIMIT') {
+      throw Exception(
+        (playInfo['error'] as String?) ??
+            'Batas pemutaran judul tercapai, silakan coba lagi nanti',
       );
-      prefetchedToken.catchError((_) => '');
     }
 
-    final targetWaitMs = unlockDelayMs + 1000;
-    final completer = Completer<void>();
-    Timer? timer;
-    void emitProgress() {
-      final elapsed = (DateTime.now().millisecondsSinceEpoch - startMs) ~/ 1000;
-      onWaitTime?.call(min(elapsed, totalWaitTime), totalWaitTime);
-    }
+    Map<String, dynamic> claimApi;
 
-    emitProgress();
-    timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (isCancelled?.call() == true) {
-        timer?.cancel();
-        if (!completer.isCompleted) completer.completeError(Exception('Aborted'));
-        return;
-      }
-      emitProgress();
-      final elapsedMs = DateTime.now().millisecondsSinceEpoch - startMs;
-      if (elapsedMs >= targetWaitMs) {
-        timer?.cancel();
-        if (!completer.isCompleted) completer.complete();
-      }
-    });
-
-    if (targetWaitMs <= 0) {
-      timer.cancel();
-      completer.complete();
+    if (playInfo['kind'] == 'pentos' && playInfo['claim'] != null) {
+      claimApi = Map<String, dynamic>.from(playInfo);
     } else {
-      Future.delayed(Duration(milliseconds: targetWaitMs), () {
-        timer?.cancel();
-        if (!completer.isCompleted) completer.complete();
-      });
-    }
+      final unlockAt = (playInfo['unlockAt'] as num?)?.toInt() ?? 0;
+      final serverNow = (playInfo['serverNow'] as num?)?.toInt() ?? 0;
+      final unlockDelayMs = max(0, unlockAt - serverNow);
+      final totalWaitTime = unlockDelayMs ~/ 1000;
+      final startMs = DateTime.now().millisecondsSinceEpoch;
 
-    await completer.future;
-
-    String? verificationToken;
-    if (prefetchedToken != null) {
-      try {
-        final t = await prefetchedToken;
-        if (t.isNotEmpty) verificationToken = t;
-      } catch (e) {
-        final msg = e.toString();
-        if (msg.contains('Aborted') ||
-            msg.contains('Verifikasi dibatalkan') ||
-            msg.contains('timeout')) {
-          rethrow;
-        }
-        verificationToken = null;
+      final verification = playInfo['verification'] as Map<String, dynamic>?;
+      Future<String>? prefetchedToken;
+      if (verification != null && unlockDelayMs <= 240000) {
+        prefetchedToken = TurnstileService.instance.solve(
+          siteKey: verification['siteKey'] as String,
+          action: (verification['action'] as String?) ?? 'play',
+          pageUrl: '$filmBaseUrl/',
+        );
+        prefetchedToken.catchError((_) => '');
       }
+
+      final targetWaitMs = unlockDelayMs > 0 ? unlockDelayMs + 125 : 0;
+      final completer = Completer<void>();
+      Timer? timer;
+      void emitProgress() {
+        final elapsed = (DateTime.now().millisecondsSinceEpoch - startMs) ~/ 1000;
+        onWaitTime?.call(min(elapsed, totalWaitTime), totalWaitTime);
+      }
+
+      emitProgress();
+      timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (isCancelled?.call() == true) {
+          timer?.cancel();
+          if (!completer.isCompleted) completer.completeError(Exception('Aborted'));
+          return;
+        }
+        emitProgress();
+        final elapsedMs = DateTime.now().millisecondsSinceEpoch - startMs;
+        if (elapsedMs >= targetWaitMs) {
+          timer?.cancel();
+          if (!completer.isCompleted) completer.complete();
+        }
+      });
+
+      if (targetWaitMs <= 0) {
+        timer.cancel();
+        completer.complete();
+      } else {
+        Future.delayed(Duration(milliseconds: targetWaitMs), () {
+          timer?.cancel();
+          if (!completer.isCompleted) completer.complete();
+        });
+      }
+
+      await completer.future;
+
+      String? verificationToken;
+      if (prefetchedToken != null) {
+        try {
+          final t = await prefetchedToken;
+          if (t.isNotEmpty) verificationToken = t;
+        } catch (e) {
+          final msg = e.toString();
+          if (msg.contains('Aborted') ||
+              msg.contains('Verifikasi dibatalkan') ||
+              msg.contains('timeout')) {
+            rethrow;
+          }
+          verificationToken = null;
+        }
+      }
+
+      claimApi = await _claimSession(
+        playInfo,
+        presetToken: verificationToken,
+        isCancelled: isCancelled,
+      );
     }
 
-    final claimApi = await _claimSession(playInfo, presetToken: verificationToken);
-    var redeemUrl = claimApi['redeemUrl'] as String;
-    if (redeemUrl.startsWith('/')) {
-      redeemUrl = '$filmBaseUrl/api$redeemUrl';
-      claimApi['redeemUrl'] = redeemUrl;
-    }
+    final normalizedRedeemUrl = normalizeRedeemUrl(
+      claimApi['redeemUrl'] as String?,
+      baseOrigin: filmBaseUrl,
+    );
+    claimApi['redeemUrl'] = normalizedRedeemUrl;
 
-    final redeemApi = await _fetchJson(
-      redeemUrl,
-      method: 'POST',
-      headers: {
-        'Referer': '$filmBaseUrl/',
-        'Origin': filmBaseUrl,
-      },
-      body: jsonEncode({
-        'claim': claimApi['claim'],
-        'mode': 'browser',
-      }),
+    var redeemResult = await redeemWatchClaim(
+      claim: claimApi['claim'] as String,
+      redeemUrl: normalizedRedeemUrl,
+      baseOrigin: filmBaseUrl,
     );
 
-    return (claimApi: claimApi, redeemApi: redeemApi);
+    if (redeemResult.isClaimExpired &&
+        (claimApi['renewalToken'] as String?)?.isNotEmpty == true) {
+      final refreshed = await refreshWatchClaim(
+        renewalToken: claimApi['renewalToken'] as String,
+        progressToken: claimApi['progressToken'] as String?,
+        baseOrigin: filmBaseUrl,
+      );
+      if (refreshed.statusCode >= 200 &&
+          refreshed.statusCode < 300 &&
+          refreshed.body?['claim'] != null) {
+        final next = refreshed.body!;
+        claimApi['claim'] = next['claim'];
+        if (next['claimExpiresAt'] != null) {
+          claimApi['claimExpiresAt'] = next['claimExpiresAt'];
+        }
+        if (next['renewalToken'] != null) {
+          claimApi['renewalToken'] = next['renewalToken'];
+        }
+        if (next['progressToken'] != null) {
+          claimApi['progressToken'] = next['progressToken'];
+        }
+        if (next['redeemUrl'] != null) {
+          claimApi['redeemUrl'] = normalizeRedeemUrl(
+            next['redeemUrl'] as String?,
+            baseOrigin: filmBaseUrl,
+          );
+        }
+        redeemResult = await redeemWatchClaim(
+          claim: claimApi['claim'] as String,
+          redeemUrl: claimApi['redeemUrl'] as String?,
+          baseOrigin: filmBaseUrl,
+        );
+      }
+    }
+
+    if (redeemResult.statusCode < 200 ||
+        redeemResult.statusCode >= 300 ||
+        redeemResult.body?['url'] == null) {
+      throw Exception(
+        (redeemResult.body?['error'] as String?) ??
+            'Gagal menukar sesi pemutaran (${redeemResult.statusCode})',
+      );
+    }
+
+    return (claimApi: claimApi, redeemApi: redeemResult.body!);
   }
 
   static Future<FilmSeason> getFilmSeasonDetails(String seasonUrl) async {

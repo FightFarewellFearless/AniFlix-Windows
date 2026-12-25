@@ -373,6 +373,7 @@ seg2.ts''';
         claim: 'claim_xyz',
         redeemUrl: 'https://z4.idlixku.com/api/watch/session/redeem',
         renewalToken: 'ren_123',
+        progressToken: 'prog_456',
         claimExpiresAt: 1700001000,
         expiresTokenAt: 1700000500,
         didCookie: 'did_cookie_val',
@@ -384,6 +385,7 @@ seg2.ts''';
       expect(streamUri.queryParameters['res'], equals('720p'));
       expect(streamUri.queryParameters['claim'], equals('claim_xyz'));
       expect(streamUri.queryParameters['renewalToken'], equals('ren_123'));
+      expect(streamUri.queryParameters['progressToken'], equals('prog_456'));
       expect(streamUri.queryParameters['didCookie'], equals('did_cookie_val'));
 
       final dlUri = Uri.parse(buildVortexBridgeDownloadUrl(sampleStream));
@@ -395,7 +397,180 @@ seg2.ts''';
       expect(decodedMap['title'], equals('Inception (2010) Season 1 Episode 2'));
       expect(decodedMap['streamingLink'], equals('https://cdn.example.com/master.m3u8?t=abc'));
       expect(decodedMap['claim'], equals('claim_xyz'));
+      expect(decodedMap['progressToken'], equals('prog_456'));
       expect(decodedMap['didCookie'], equals('did_cookie_val'));
+    });
+
+    test('FilmScraper playback protocol helpers match z4.idlixku.com v1.10.0', () {
+      expect(FilmScraper.authClientVersion, equals('1.10.0'));
+      expect(FilmScraper.proactiveRenewThresholdSec, equals(120));
+
+      expect(
+        FilmScraper.isExternalPentosRedeemUrl('https://em.kryptonitedot.com/api/play'),
+        isTrue,
+      );
+      expect(
+        FilmScraper.isExternalPentosRedeemUrl('https://edge.majorplay.net/api/play'),
+        isTrue,
+      );
+      expect(
+        FilmScraper.isExternalPentosRedeemUrl('https://z4.idlixku.com/api/watch/session/redeem'),
+        isFalse,
+      );
+
+      expect(
+        FilmScraper.resolveApiBaseOrigin('https://em.kryptonitedot.com/api/play'),
+        equals(FilmScraper.filmBaseUrl),
+      );
+      expect(
+        FilmScraper.normalizeRedeemUrl('/watch/session/redeem'),
+        equals('${FilmScraper.filmBaseUrl}/api/watch/session/redeem'),
+      );
+
+      final syncedPentos = FilmScraper.syncPlaybackUrlToken(
+        'https://g8.example.space/v/abc/files/seg-1.webp?t=old',
+        'new_tok',
+      );
+      expect(syncedPentos.queryParameters['t'], equals('new_tok'));
+      expect(syncedPentos.queryParameters['pm'], equals('browser'));
+
+      final syncedOther = FilmScraper.syncPlaybackUrlToken(
+        'https://cdn.example.com/hls/seg-1.ts?t=old',
+        'new_tok',
+      );
+      expect(syncedOther.queryParameters['t'], equals('new_tok'));
+      expect(syncedOther.queryParameters.containsKey('pm'), isFalse);
+
+      expect(FilmScraper.isRecoverablePlaybackStatus(401, const {}), isTrue);
+      expect(FilmScraper.isRecoverablePlaybackStatus(403, const {}), isTrue);
+      expect(FilmScraper.isRecoverablePlaybackStatus(410, const {}), isTrue);
+      expect(
+        FilmScraper.isRecoverablePlaybackStatus(403, const {'x-auth-reason': 'bad-signature'}),
+        isFalse,
+      );
+      expect(
+        FilmScraper.isRecoverablePlaybackStatus(401, const {'X-Auth-Reason': 'wrong-prefix'}),
+        isFalse,
+      );
+      expect(FilmScraper.isRecoverablePlaybackStatus(404, const {}), isFalse);
+    });
+
+    test('HlsProxyServer handles 410 claim expiration by refreshing claim with progressToken and retrying redeem', () async {
+      final service = FilmWebBridgeService.instance;
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final jwtHeader = base64Url.encode(utf8.encode('{"alg":"HS256"}'));
+      final jwtPayload = base64Url.encode(utf8.encode('{"sub":"u1","exp":${now + 900}}'));
+      final validJwt = '$jwtHeader.$jwtPayload.sig';
+
+      final observedUrls = <String>[];
+      final refreshPayloads = <Map<String, dynamic>>[];
+
+      service.registerCookieReader((url) async => jsonEncode({
+            'cookies': [
+              {'name': 'has_session', 'value': '1'},
+              {'name': 'has_access', 'value': '1'},
+              {'name': 'access_token', 'value': validJwt},
+            ],
+          }));
+      service.registerExecutor((script) async {
+        final callMatch = RegExp(
+          r'__aniFilmFetch\((\d+),\s*"([^"]+)",\s*"([^"]+)",\s*(\{.*?\}),\s*(null|"(?:\\.|[^"\\])*")',
+        ).firstMatch(script);
+        if (callMatch == null) return;
+        final reqId = int.parse(callMatch.group(1)!);
+        final url = callMatch.group(2)!;
+        final rawBodyLiteral = callMatch.group(5)!;
+        observedUrls.add(url);
+        Map<String, dynamic> reqBody = {};
+        if (rawBodyLiteral != 'null') {
+          final decodedStr = jsonDecode(rawBodyLiteral) as String;
+          reqBody = jsonDecode(decodedStr) as Map<String, dynamic>;
+        }
+
+        if (url.endsWith('/api/watch/session/redeem')) {
+          if (reqBody['claim'] == 'stale_claim') {
+            service.handleWebMessage({
+              'source': 'ani-film-fetch',
+              'type': 'response',
+              'reqId': reqId,
+              'status': 410,
+              'body': jsonEncode({'error': 'Claim expired'}),
+              'isChallenge': false,
+            });
+          } else {
+            service.handleWebMessage({
+              'source': 'ani-film-fetch',
+              'type': 'response',
+              'reqId': reqId,
+              'status': 200,
+              'body': jsonEncode({
+                'code': 'ok',
+                'url': 'https://g8.example.space/v/v1/master.m3u8?t=tok_fresh_flutter',
+                'expiresAt': now + 1800,
+              }),
+              'isChallenge': false,
+            });
+          }
+          return;
+        }
+
+        if (url.endsWith('/api/watch/session/refresh-claim')) {
+          refreshPayloads.add(reqBody);
+          service.handleWebMessage({
+            'source': 'ani-film-fetch',
+            'type': 'response',
+            'reqId': reqId,
+            'status': 200,
+            'body': jsonEncode({
+              'claim': 'refreshed_claim',
+              'claimExpiresAt': now + 3600,
+              'renewalToken': 'ren_next',
+              'progressToken': 'prog_next',
+            }),
+            'isChallenge': false,
+          });
+        }
+      });
+      service.markOriginReady(hasChallenge: false);
+
+      try {
+        final proxy = HlsProxyServer();
+        proxy.updateStreamData(
+          FilmDetailStream(
+            streamingLink: 'https://g8.example.space/v/v1/master.m3u8?t=old_tok',
+            title: 'Test',
+            originalLanguage: 'en',
+            country: 'US',
+            releaseDate: '2026-01-01',
+            backgroundImage: '',
+            rating: '8',
+            genres: const [],
+            synopsis: '',
+            thumbnailUrl: '',
+            claim: 'stale_claim',
+            redeemUrl: '${FilmScraper.filmBaseUrl}/api/watch/session/redeem',
+            renewalToken: 'ren_1',
+            progressToken: 'prog_1',
+            claimExpiresAt: now + 3600,
+            expiresTokenAt: now + 60, // within 120s proactive threshold
+          ),
+        );
+
+        final rot = await proxy.checkAndRotateToken();
+        expect(rot.rotated, isTrue);
+        expect(rot.failed, isFalse);
+        expect(proxy.activeToken, equals('tok_fresh_flutter'));
+        expect(refreshPayloads.length, equals(1));
+        expect(refreshPayloads.first['renewalToken'], equals('ren_1'));
+        expect(refreshPayloads.first['progressToken'], equals('prog_1'));
+        expect(
+          observedUrls.where((u) => u.endsWith('/api/watch/session/redeem')).length,
+          equals(2),
+        );
+      } finally {
+        service.registerExecutor(null);
+        service.registerCookieReader(null);
+      }
     });
 
     test('resolveEffectiveFilmResolution picks first variant for Auto when available', () {

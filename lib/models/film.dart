@@ -165,6 +165,7 @@ class FilmDetailStream extends FilmDetails {
   final String? claim;
   final String? redeemUrl;
   final String renewalToken;
+  final String? progressToken;
   final int claimExpiresAt;
   final int expiresTokenAt;
   final String? didCookie;
@@ -193,6 +194,7 @@ class FilmDetailStream extends FilmDetails {
     this.claim,
     this.redeemUrl,
     required this.renewalToken,
+    this.progressToken,
     required this.claimExpiresAt,
     required this.expiresTokenAt,
     this.didCookie,

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -12,6 +11,9 @@ class HlsProxyServer {
   static const int port = 43621;
   static const int _maxRetries = 3;
   static const Duration _requestTimeout = Duration(seconds: 20);
+  static const int _redeemCapMax = 6;
+  static const int _redeemCapWindowMs = 60000;
+  static const int _failureCooldownMs = 5000;
 
   HttpServer? _server;
   http.Client? _client;
@@ -21,8 +23,12 @@ class HlsProxyServer {
   String? _claim;
   String? _redeemUrl;
   String _renewalToken = '';
+  String? _progressToken;
+  bool _renewalRejected = false;
+  int _lastFailureAtMs = 0;
+  final List<int> _redeemTimestamps = [];
   FilmDetailStream? _streamData;
-  Future<void>? _rotationInFlight;
+  Future<({bool rotated, bool attempted, bool failed})>? _rotationInFlight;
 
   bool get isRunning => _server != null;
 
@@ -56,6 +62,10 @@ class HlsProxyServer {
     _claim = data.claim;
     _redeemUrl = data.redeemUrl;
     _renewalToken = data.renewalToken;
+    _progressToken = data.progressToken;
+    _renewalRejected = false;
+    _lastFailureAtMs = 0;
+    _redeemTimestamps.clear();
     try {
       final token = Uri.parse(data.streamingLink).queryParameters['t'];
       if (token != null && token.isNotEmpty) {
@@ -64,89 +74,117 @@ class HlsProxyServer {
     } catch (_) {}
   }
 
-  Future<void> checkAndRotateToken({bool force = false}) {
-    if (force) {
-      _expiresTokenAt = 0;
-      activeToken = null;
-    }
+  Future<({bool rotated, bool attempted, bool failed})> checkAndRotateToken({
+    bool force = false,
+  }) {
     final inFlight = _rotationInFlight;
     if (inFlight != null) return inFlight;
 
-    final future = _performRotation().whenComplete(() {
+    final future = _performRotation(force: force).whenComplete(() {
       _rotationInFlight = null;
     });
     _rotationInFlight = future;
     return future;
   }
 
-  Future<void> _performRotation() async {
-    if (_streamData == null) return;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-
-    var baseOrigin = FilmScraper.filmBaseUrl;
-    if (_redeemUrl != null && _redeemUrl!.startsWith('http')) {
-      baseOrigin = Uri.parse(_redeemUrl!).origin;
+  bool _recordRedeemAttempt() {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _redeemTimestamps.removeWhere((ts) => nowMs - ts >= _redeemCapWindowMs);
+    if (_redeemTimestamps.length >= _redeemCapMax) {
+      return false;
     }
+    _redeemTimestamps.add(nowMs);
+    return true;
+  }
 
-    final needStage1 =
-        _renewalToken.isNotEmpty && (_claimExpiresAt <= 0 || _claimExpiresAt < now + 60);
+  Future<({bool rotated, bool attempted, bool failed})> _performRotation({
+    bool force = false,
+  }) async {
+    if (_streamData == null) {
+      return (rotated: false, attempted: false, failed: false);
+    }
+    final now = FilmScraper.getServerNowSeconds();
+
+    final baseOrigin = FilmScraper.resolveApiBaseOrigin(_redeemUrl);
+
+    final needStage1 = _renewalToken.isNotEmpty &&
+        !_renewalRejected &&
+        (_claim == null ||
+            _claim!.isEmpty ||
+            _claimExpiresAt <= 0 ||
+            _claimExpiresAt < now + FilmScraper.claimRenewThresholdSec);
     final needStage2 = _claim != null &&
         _claim!.isNotEmpty &&
-        (activeToken == null || activeToken!.isEmpty || _expiresTokenAt < now + 30);
+        (force ||
+            activeToken == null ||
+            activeToken!.isEmpty ||
+            _expiresTokenAt < now + FilmScraper.proactiveRenewThresholdSec);
 
-    if (needStage1 || needStage2) {
-      await FilmScraper.ensureFilmAuthSession().catchError((_) => false);
+    if (!needStage1 && !needStage2) {
+      return (rotated: false, attempted: false, failed: false);
     }
 
-    // Stage 1: Refresh claim via renewalToken if claim is missing/expired/expiring <= 60s.
-    if (needStage1) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (_lastFailureAtMs > 0 && nowMs - _lastFailureAtMs < _failureCooldownMs) {
+      return (rotated: false, attempted: false, failed: true);
+    }
+
+    var attempted = false;
+    var rotated = false;
+    var failed = false;
+
+    Future<bool> doRefreshClaim() async {
+      if (_renewalToken.isEmpty || _renewalRejected) return false;
+      attempted = true;
       try {
-        final res = await FilmWebBridgeService.instance.fetch(
-          '$baseOrigin/api/watch/session/refresh-claim',
-          method: 'POST',
-          headers: {'content-type': 'application/json'},
-          body: jsonEncode({'renewalToken': _renewalToken}),
+        final refreshed = await FilmScraper.refreshWatchClaim(
+          renewalToken: _renewalToken,
+          progressToken: _progressToken,
+          baseOrigin: baseOrigin,
           timeout: _requestTimeout,
         );
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          final body = jsonDecode(res.body) as Map<String, dynamic>;
+        if (refreshed.statusCode == 400) {
+          _renewalRejected = true;
+          return false;
+        }
+        if (refreshed.statusCode >= 200 &&
+            refreshed.statusCode < 300 &&
+            refreshed.body != null) {
+          final body = refreshed.body!;
           final nextClaim = body['claim'] as String?;
           if (nextClaim != null && nextClaim.isNotEmpty) {
             _claim = nextClaim;
-            _claimExpiresAt = (body['claimExpiresAt'] as num?)?.toInt() ?? _claimExpiresAt;
+            _claimExpiresAt =
+                (body['claimExpiresAt'] as num?)?.toInt() ?? _claimExpiresAt;
             _renewalToken = (body['renewalToken'] as String?) ?? _renewalToken;
+            _progressToken =
+                (body['progressToken'] as String?) ?? _progressToken;
             _redeemUrl = (body['redeemUrl'] as String?) ?? _redeemUrl;
+            return true;
           }
         }
       } catch (_) {}
+      return false;
     }
 
-    // Stage 2: Redeem fresh stream token if missing or expiring <= 30s.
-    if (_claim != null &&
-        _claim!.isNotEmpty &&
-        (activeToken == null || activeToken!.isEmpty || _expiresTokenAt < now + 30)) {
+    Future<({bool ok, bool isClaimExpired})> doRedeem() async {
+      if (_claim == null || _claim!.isEmpty) {
+        return (ok: false, isClaimExpired: false);
+      }
+      if (!_recordRedeemAttempt()) {
+        return (ok: false, isClaimExpired: false);
+      }
+      attempted = true;
       try {
-        var targetRedeem = _redeemUrl ?? '/api/watch/session/redeem';
-        if (!targetRedeem.startsWith('http')) {
-          if (!targetRedeem.startsWith('/api/') && targetRedeem.startsWith('/watch/')) {
-            targetRedeem = '/api$targetRedeem';
-          }
-          targetRedeem =
-              '$baseOrigin${targetRedeem.startsWith('/') ? '' : '/'}$targetRedeem';
-        }
-
-        final res = await FilmWebBridgeService.instance.fetch(
-          targetRedeem,
-          method: 'POST',
-          headers: {'content-type': 'application/json'},
-          body: jsonEncode({
-            'claim': _claim,
-            'mode': 'browser',
-          }),
+        final res = await FilmScraper.redeemWatchClaim(
+          claim: _claim!,
+          redeemUrl: _redeemUrl,
+          baseOrigin: baseOrigin,
           timeout: _requestTimeout,
+          externalClient: _client,
         );
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          final result = jsonDecode(res.body) as Map<String, dynamic>;
+        if (res.statusCode >= 200 && res.statusCode < 300 && res.body != null) {
+          final result = res.body!;
           final url = result['url'] as String?;
           if (url != null) {
             final newToken = Uri.parse(url).queryParameters['t'];
@@ -156,11 +194,45 @@ class HlsProxyServer {
                   (result['expiresTokenAt'] as num?)?.toInt() ??
                   _expiresTokenAt;
               activeToken = newToken;
+              _lastFailureAtMs = 0;
+              return (ok: true, isClaimExpired: false);
             }
           }
         }
-      } catch (_) {}
+        return (ok: false, isClaimExpired: res.isClaimExpired);
+      } catch (_) {
+        return (ok: false, isClaimExpired: false);
+      }
     }
+
+    if (needStage1) {
+      await doRefreshClaim();
+    }
+
+    final shouldRedeemNow = _claim != null &&
+        _claim!.isNotEmpty &&
+        (force ||
+            activeToken == null ||
+            activeToken!.isEmpty ||
+            _expiresTokenAt < now + FilmScraper.proactiveRenewThresholdSec);
+
+    if (shouldRedeemNow) {
+      var res = await doRedeem();
+      if (!res.ok && res.isClaimExpired && !_renewalRejected) {
+        final refreshed = await doRefreshClaim();
+        if (refreshed) {
+          res = await doRedeem();
+        }
+      }
+      if (res.ok) {
+        rotated = true;
+      } else {
+        failed = true;
+        _lastFailureAtMs = DateTime.now().millisecondsSinceEpoch;
+      }
+    }
+
+    return (rotated: rotated, attempted: attempted, failed: failed);
   }
 
   Future<void> start() async {
@@ -182,18 +254,13 @@ class HlsProxyServer {
   }
 
   Uri _syncToken(String rawUrl) {
-    var uri = Uri.parse(rawUrl);
-    if (activeToken != null && activeToken!.isNotEmpty) {
-      final qp = Map<String, String>.from(uri.queryParameters);
-      qp['t'] = activeToken!;
-      uri = uri.replace(queryParameters: qp);
-    }
-    return uri;
+    return FilmScraper.syncPlaybackUrlToken(rawUrl, activeToken);
   }
 
   Future<http.Response> _fetchWithRetry(
     String rawUrl, {
     required Map<String, String> headers,
+    bool initialRotationFailed = false,
   }) async {
     final client = _client ??= http.Client();
     Object? lastError;
@@ -202,9 +269,14 @@ class HlsProxyServer {
       final targetUri = _syncToken(rawUrl);
       try {
         final res = await client.get(targetUri, headers: headers).timeout(_requestTimeout);
-        if ((res.statusCode == 401 || res.statusCode == 403) && attempt < _maxRetries) {
-          await checkAndRotateToken(force: true);
-          continue;
+        if (FilmScraper.isRecoverablePlaybackStatus(res.statusCode, res.headers) &&
+            attempt < _maxRetries &&
+            !(attempt == 1 && initialRotationFailed)) {
+          final forced = await checkAndRotateToken(force: true);
+          if (forced.rotated) {
+            continue;
+          }
+          return res;
         }
         return res;
       } catch (e) {
@@ -263,7 +335,7 @@ class HlsProxyServer {
     try {
       final path = req.uri.path;
       if (path == '/manifest') {
-        await checkAndRotateToken();
+        final initialRotation = await checkAndRotateToken();
         final originalManifestUrl =
             Uri.decodeComponent(req.uri.queryParameters['url'] ?? '');
         final targetRes = req.uri.queryParameters['res'] ?? 'Auto';
@@ -277,6 +349,7 @@ class HlsProxyServer {
             'Accept': '*/*',
             'User-Agent': FilmWebBridgeService.instance.browserUserAgent,
           },
+          initialRotationFailed: initialRotation.attempted && initialRotation.failed,
         );
 
         var manifestText = manifestResponse.body;
@@ -295,7 +368,7 @@ class HlsProxyServer {
         req.response.write(rebuildHls);
         await req.response.close();
       } else if (path == '/segment') {
-        await checkAndRotateToken();
+        final initialRotation = await checkAndRotateToken();
         final originalSegmentUrl =
             Uri.decodeComponent(req.uri.queryParameters['url'] ?? '');
 
@@ -313,6 +386,7 @@ class HlsProxyServer {
         final segmentRes = await _fetchWithRetry(
           originalSegmentUrl,
           headers: fetchHeaders,
+          initialRotationFailed: initialRotation.attempted && initialRotation.failed,
         );
         req.response.statusCode = segmentRes.statusCode;
         req.response.headers.set(
