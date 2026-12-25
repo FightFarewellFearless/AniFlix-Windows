@@ -920,9 +920,9 @@ class SyncService extends ChangeNotifier {
       }
 
       if (getRes.data['upToDate'] == true && !hadDirty) {
+        // Skip persisting lastSyncAt on no-op checks to avoid unnecessary SSD writes.
         cfg.lastSyncAt = _nowServerMs();
         _status = SyncStatus.idle;
-        await _persistState();
         notifyListeners();
         final counts = localPayload.counts;
         return SyncResultSummary(

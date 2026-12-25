@@ -411,6 +411,13 @@ void main() {
       final reseedRes = await sync.syncNow();
       expect(reseedRes.ok, isTrue);
       expect(reseedRes.reseeded, isTrue);
+
+      // No-op upToDate sync must cause ZERO SQLite disk writes.
+      final writesBefore = DatabaseManager.instance.debugDiskWriteCount;
+      final upToDateRes = await sync.syncNow();
+      expect(upToDateRes.ok, isTrue);
+      expect(upToDateRes.upToDate, isTrue);
+      expect(DatabaseManager.instance.debugDiskWriteCount, equals(writesBefore));
     });
   });
 
