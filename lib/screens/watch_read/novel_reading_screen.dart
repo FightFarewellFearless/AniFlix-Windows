@@ -9,6 +9,7 @@ import '../../models/history.dart';
 import '../../models/novel.dart';
 import '../../services/device_user_agent.dart';
 import '../../services/history_control.dart';
+import '../../services/sync_service.dart';
 import '../../services/window_fullscreen_helper.dart';
 import '../loading/from_url_screen.dart';
 
@@ -56,6 +57,7 @@ class _NovelReadingScreenState extends State<NovelReadingScreen> {
   void dispose() {
     _saveDebounceTimer?.cancel();
     _saveProgress();
+    unawaited(SyncService.instance.onPlaybackExit());
     if (_isFullscreen) {
       WindowFullscreenHelper.setFullScreen(false);
     }

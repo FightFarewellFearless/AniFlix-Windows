@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:aniflix/constants/app_info.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../services/download_service.dart';
+import '../services/sync_service.dart';
 import '../state/theme_state.dart';
 import '../widgets/download_manager_sheet.dart';
 import 'home/anime_list_tab.dart';
@@ -18,9 +22,49 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen>
+    with WidgetsBindingObserver, WindowListener {
   int _selectedIndex = 0;
   bool? _manualSidebarExpanded;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    windowManager.addListener(this);
+    unawaited(SyncService.instance.onAppForeground());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    windowManager.removeListener(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(SyncService.instance.onAppForeground());
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      unawaited(SyncService.instance.onAppBackground());
+    }
+  }
+
+  @override
+  void onWindowFocus() {
+    unawaited(SyncService.instance.onAppForeground());
+  }
+
+  @override
+  void onWindowBlur() {
+    unawaited(SyncService.instance.onAppBackground());
+  }
+
+  @override
+  void onWindowClose() {
+    unawaited(SyncService.instance.onAppBackground());
+  }
 
   static const _tabs = [
     AnimeListTab(),

@@ -10,6 +10,7 @@ import '../constants/app_info.dart';
 import '../services/cbz_service.dart';
 import '../services/database_manager.dart';
 import '../services/download_service.dart';
+import '../services/sync_service.dart';
 import '../services/update_service.dart';
 import '../services/video_upscale_service.dart';
 import '../state/theme_state.dart';
@@ -70,6 +71,12 @@ class _ConnectScreenState extends State<ConnectScreen> {
     await CbzService.cleanCbzDir();
     await DatabaseManager.instance.init();
     await DownloadService.instance.loadPersistedTasks();
+    if (mounted) {
+      final themeState = context.read<ThemeState>();
+      await SyncService.instance.init(
+        onThemeChanged: themeState.loadFromDatabase,
+      );
+    }
     final db = DatabaseManager.instance;
     unawaited(
       VideoUpscaleService.instance.syncWindowsGpuPreference(

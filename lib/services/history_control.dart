@@ -8,6 +8,8 @@ import '../models/movie.dart';
 import '../models/novel.dart';
 import '../models/watch_later.dart';
 import 'database_manager.dart';
+import 'sync_merge.dart';
+import 'sync_service.dart';
 import 'watch_later_control.dart';
 
 class HistoryControl {
@@ -102,6 +104,15 @@ class HistoryControl {
     // DatabaseManager maintains `historyKeys` in memory sorted by `date` and skips
     // no-op writes, so only this single ~300-byte entry is ever written to SQLite WAL.
     await db.set(dataKey, jsonEncode(updated.toJson()));
+    SyncService.instance.recordHistoryMutation(
+      SyncMerge.canonicalMediaKey(
+        title: title,
+        isComics: comicsFlag,
+        isMovie: movieFlag,
+        isNovel: novelFlag,
+      ),
+      isProgressOnly: skipUpdateDate,
+    );
   }
 
   /// Port of `src/utils/setFilmStreamHistory.ts` (called on initial stream open,

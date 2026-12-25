@@ -10,9 +10,11 @@ import 'package:provider/provider.dart';
 
 import '../../../services/database_manager.dart';
 import '../../../services/download_service.dart';
+import '../../../services/sync_service.dart';
 import '../../../services/video_upscale_service.dart';
 import '../../../state/app_overlays.dart';
 import '../../../state/theme_state.dart';
+import '../../../widgets/sync_settings_section.dart';
 
 class SettingScreen extends StatefulWidget {
   const SettingScreen({super.key});
@@ -157,6 +159,7 @@ class _SettingScreenState extends State<SettingScreen> {
       final raw = await File(filePath).readAsString();
       final backup = DatabaseManager.decodeBackupContent(raw);
       await DatabaseManager.instance.restoreFromBackupMap(backup);
+      SyncService.instance.onExternalDataImported();
 
       if (mounted) {
         context.read<ThemeState>().loadFromDatabase();
@@ -198,6 +201,7 @@ class _SettingScreenState extends State<SettingScreen> {
           text: 'Hapus',
           onPress: () async {
             await DatabaseManager.instance.clearAllHistory();
+            SyncService.instance.recordHistoryClearAll();
             DialogManager.showToast('Riwayat dihapus');
           },
         ),
@@ -285,6 +289,10 @@ class _SettingScreenState extends State<SettingScreen> {
                               'enableBatteryTimeInfo',
                               val.toString(),
                             );
+                            SyncService.instance.recordSettingChange(
+                              'enableBatteryTimeInfo',
+                              val.toString(),
+                            );
                           },
                         ),
                         const Divider(height: 1),
@@ -298,6 +306,10 @@ class _SettingScreenState extends State<SettingScreen> {
                           onChanged: (val) async {
                             setState(() => _enableNowPlaying = val);
                             await DatabaseManager.instance.set(
+                              'enableNowPlayingNotification',
+                              val.toString(),
+                            );
+                            SyncService.instance.recordSettingChange(
                               'enableNowPlayingNotification',
                               val.toString(),
                             );
@@ -329,6 +341,7 @@ class _SettingScreenState extends State<SettingScreen> {
                               if (val == null) return;
                               setState(() => _audioMixingMode = val);
                               await DatabaseManager.instance.set('audioMixingMode', val);
+                              SyncService.instance.recordSettingChange('audioMixingMode', val);
                             },
                           ),
                         ),
@@ -598,6 +611,8 @@ class _SettingScreenState extends State<SettingScreen> {
                     ),
                   ),
                   const SizedBox(height: 18),
+                  const SyncSettingsSection(),
+                  const SizedBox(height: 18),
                   Text(
                     'Cadangan & Pemulihan (.aniflix.txt)',
                     style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
@@ -652,6 +667,7 @@ class _SettingScreenState extends State<SettingScreen> {
                           title: const Text('Hapus Riwayat Pencarian'),
                           onTap: () async {
                             await DatabaseManager.instance.set('searchHistory', '[]');
+                            SyncService.instance.recordSearchClearAll();
                             DialogManager.showToast('Riwayat pencarian dihapus');
                           },
                         ),

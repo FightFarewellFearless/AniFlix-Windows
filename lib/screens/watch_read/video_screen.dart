@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import '../../scrapers/anime_movie_scraper.dart';
 import '../../scrapers/anime_series_scraper.dart';
 import '../../services/download_service.dart';
 import '../../services/history_control.dart';
+import '../../services/sync_service.dart';
 import '../../state/app_overlays.dart';
 import '../../widgets/download_manager_sheet.dart';
 import '../../widgets/network_image_box.dart';
@@ -140,6 +142,7 @@ class _VideoScreenState extends State<VideoScreen> {
 
   @override
   void dispose() {
+    unawaited(SyncService.instance.onPlaybackExit());
     if (_webviewReady) {
       _webviewController.dispose();
     }

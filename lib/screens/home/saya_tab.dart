@@ -6,10 +6,13 @@ import 'package:intl/intl.dart';
 import '../../models/history.dart';
 import '../../models/watch_later.dart';
 import '../../services/database_manager.dart';
+import '../../services/sync_merge.dart';
+import '../../services/sync_service.dart';
 import '../../services/watch_later_control.dart';
 import '../../state/app_overlays.dart';
 import '../../widgets/network_image_box.dart';
 import '../loading/from_url_screen.dart';
+import 'utils/setting_screen.dart';
 
 class SayaTab extends StatefulWidget {
   const SayaTab({super.key});
@@ -35,6 +38,58 @@ class _SayaTabState extends State<SayaTab> {
                 style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
               ),
               const Spacer(),
+              AnimatedBuilder(
+                animation: SyncService.instance,
+                builder: (context, _) {
+                  final sync = SyncService.instance;
+                  final syncing = sync.status == SyncStatus.syncing;
+                  if (syncing) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12),
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    );
+                  }
+                  return IconButton(
+                    tooltip: !sync.isLinked
+                        ? 'Atur sinkronisasi perangkat'
+                        : sync.status == SyncStatus.error
+                            ? 'Sinkronisasi tertunda (klik untuk coba lagi)'
+                            : 'Sinkronkan data sekarang',
+                    icon: Icon(
+                      !sync.isLinked
+                          ? Icons.sync_disabled
+                          : sync.status == SyncStatus.error
+                              ? Icons.sync_problem
+                              : Icons.sync,
+                    ),
+                    onPressed: () async {
+                      if (!sync.isLinked) {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const SettingScreen(),
+                          ),
+                        );
+                        return;
+                      }
+                      final result = await sync.syncNow();
+                      if (result.ok) {
+                        DialogManager.showToast(
+                          result.upToDate
+                              ? 'Data sudah sinkron.'
+                              : 'Sinkron selesai: ${result.historyCount} riwayat, ${result.watchLaterCount} tonton nanti.',
+                        );
+                      } else if (result.errorMessage != null) {
+                        DialogManager.showToast(result.errorMessage!);
+                      }
+                    },
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
               SegmentedButton<int>(
                 selected: {_selectedSubTab},
                 onSelectionChanged: (sel) => setState(() => _selectedSubTab = sel.first),
@@ -112,6 +167,10 @@ class _HistoryViewState extends State<_HistoryView> {
 
   Future<void> _deleteHistory(String key) async {
     await DatabaseManager.instance.delete(key);
+    final canonicalKey = SyncMerge.canonicalKeyFromHistoryStorageKey(key);
+    if (canonicalKey != null) {
+      SyncService.instance.recordHistoryDeletion(canonicalKey);
+    }
   }
 
   String _formatDuration(double seconds) {

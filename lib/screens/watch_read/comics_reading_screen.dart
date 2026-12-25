@@ -16,6 +16,7 @@ import '../../services/database_manager.dart';
 import '../../services/device_user_agent.dart';
 import '../../services/download_service.dart';
 import '../../services/history_control.dart';
+import '../../services/sync_service.dart';
 import '../../services/window_fullscreen_helper.dart';
 import '../../state/app_overlays.dart';
 import '../loading/from_url_screen.dart';
@@ -96,6 +97,7 @@ class _ComicsReadingScreenState extends State<ComicsReadingScreen> {
     _autoScrollTimer?.cancel();
     _saveDebounceTimer?.cancel();
     _saveProgress();
+    unawaited(SyncService.instance.onPlaybackExit());
     if (_isFullscreen) {
       WindowFullscreenHelper.setFullScreen(false);
     }

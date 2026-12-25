@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/database_manager.dart';
+import '../services/sync_service.dart';
 
 class ThemeState extends ChangeNotifier {
   ThemeMode _mode = ThemeMode.system;
@@ -28,6 +29,7 @@ class ThemeState extends ChangeNotifier {
     };
     if (persist) {
       await DatabaseManager.instance.set('colorScheme', value);
+      SyncService.instance.recordSettingChange('colorScheme', value);
     }
     notifyListeners();
   }

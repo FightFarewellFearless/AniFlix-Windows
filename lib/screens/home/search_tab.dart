@@ -15,6 +15,7 @@ import '../../scrapers/film_scraper.dart';
 import '../../scrapers/komiku_scraper.dart';
 import '../../scrapers/novel_scraper.dart';
 import '../../services/database_manager.dart';
+import '../../services/sync_service.dart';
 import '../../state/app_overlays.dart';
 import '../../widgets/network_image_box.dart';
 import '../loading/from_url_screen.dart';
@@ -104,13 +105,15 @@ class _SearchTabState extends State<SearchTab> {
     list.remove(trimmed);
     list.insert(0, trimmed);
     await DatabaseManager.instance.set('searchHistory', jsonEncode(list));
+    SyncService.instance.recordSearchUpsert(trimmed);
   }
 
   Future<void> _deleteHistoryAt(int index) async {
     final list = _searchHistory;
     if (index >= 0 && index < list.length) {
-      list.removeAt(index);
+      final removed = list.removeAt(index);
       await DatabaseManager.instance.set('searchHistory', jsonEncode(list));
+      SyncService.instance.recordSearchDeletion(removed);
     }
   }
 
@@ -678,6 +681,7 @@ class _SearchTabState extends State<SearchTab> {
                                 TextButton(
                                   onPressed: () async {
                                     await DatabaseManager.instance.set('searchHistory', '[]');
+                                    SyncService.instance.recordSearchClearAll();
                                     setState(() => _showSearchHistory = false);
                                   },
                                   child: const Text('Hapus Semua'),

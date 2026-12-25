@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -13,6 +14,7 @@ import '../../models/subtitle_settings.dart';
 import '../../scrapers/film_scraper.dart';
 import '../../services/film_web_bridge_service.dart';
 import '../../services/history_control.dart';
+import '../../services/sync_service.dart';
 import '../../services/hls_proxy_server.dart';
 import '../../services/subtitle_parser.dart';
 import '../../services/translate_service.dart';
@@ -395,6 +397,7 @@ class _VideoFilmScreenState extends State<VideoFilmScreen> {
   @override
   void dispose() {
     _proxy.stop();
+    unawaited(SyncService.instance.onPlaybackExit());
     super.dispose();
   }
 

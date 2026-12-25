@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../models/watch_later.dart';
 import 'database_manager.dart';
+import 'sync_service.dart';
 
 class WatchLaterControl {
   static Future<void> add(WatchLaterItem item) async {
@@ -12,6 +13,7 @@ class WatchLaterControl {
         .toList();
     list.insert(0, item);
     await db.set('watchLater', jsonEncode(list.map((e) => e.toJson()).toList()));
+    SyncService.instance.recordWatchLaterUpsert(item);
   }
 
   static Future<void> deleteAt(int index) async {
@@ -21,8 +23,9 @@ class WatchLaterControl {
         .map((e) => WatchLaterItem.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     if (index >= 0 && index < list.length) {
-      list.removeAt(index);
+      final removed = list.removeAt(index);
       await db.set('watchLater', jsonEncode(list.map((e) => e.toJson()).toList()));
+      SyncService.instance.recordWatchLaterDeletion(removed);
     }
   }
 }
