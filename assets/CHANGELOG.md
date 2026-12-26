@@ -1,3 +1,6 @@
+# v0.2.1 - (26-Desember-2026)
+## Diperbaiki
+- Memperbaiki banyak sekali masalah dan bug pada fitur sinkronisasi data antar perangkat
 # v0.2.0 - (25-Desember-2026)
 ## ✨ Yang Baru
 - **Sinkronisasi Perangkat (Cross-Device Sync)**: Kini bisa menyinkronkan data secara terenkripsi *end-to-end* antar perangkat AniFlix (Windows & Android) menggunakan kode pairing.

@@ -2,10 +2,10 @@ class AppInfo {
   AppInfo._();
 
   static const String appName = 'AniFlix';
-  // Keep in sync with pubspec.yaml (0.2.0+7)
-  static const String version = '0.2.0+7';
-  static const int buildNumber = 7;
-  static const String displayVersion = 'v0.2.0 Desktop Beta';
+  // Keep in sync with pubspec.yaml (0.2.1+8)
+  static const String version = '0.2.1+8';
+  static const int buildNumber = 8;
+  static const String displayVersion = 'v0.2.1 Desktop Beta';
 
   static const String githubOwner = 'FightFarewellFearless';
   static const String githubRepo = 'Aniflix-Windows';
