@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,9 +8,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
+import 'package:aniflix/models/anime.dart';
 import 'package:aniflix/models/history.dart';
 import 'package:aniflix/models/watch_later.dart';
 import 'package:aniflix/services/database_manager.dart';
+import 'package:aniflix/services/history_control.dart';
 import 'package:aniflix/services/sync_crypto.dart';
 import 'package:aniflix/services/sync_merge.dart';
 import 'package:aniflix/services/sync_service.dart';
@@ -419,6 +422,245 @@ void main() {
       expect(upToDateRes.upToDate, isTrue);
       expect(DatabaseManager.instance.debugDiskWriteCount, equals(writesBefore));
     });
+
+    test('recovers poisoned remote room with missing history date and heals both local and server', () async {
+      const now = 1770000000000;
+      final server = _FakeSyncServer(nowMs: now);
+      final creds = SyncCrypto.generateRoomCredentials();
+
+      final poisonedPayload = {
+        'schemaVersion': 1,
+        'savedAt': now,
+        'sections': {
+          'history': {
+            'clearedAllAt': 0,
+            'items': {
+              'Frieren|false|false|false': {
+                'updatedAt': now - 5000,
+                'item': {
+                  'title': 'Frieren',
+                  'episode': 'Episode 12',
+                  'link': 'https://example.com/frieren-12',
+                  'thumbnailUrl': 'https://img.example/f.jpg',
+                  'lastDuration': 320,
+                  // date intentionally omitted (simulating legacy Android bug corruption)
+                },
+              },
+            },
+            'tombstones': <String, int>{},
+          },
+          'watchLater': {'clearedAllAt': 0, 'items': <String, dynamic>{}, 'tombstones': <String, int>{}},
+          'searchHistory': {'clearedAllAt': 0, 'items': <String, dynamic>{}, 'tombstones': <String, int>{}},
+          'settings': {'values': <String, dynamic>{}},
+        },
+      };
+
+      expect(() => SyncMerge.validatePayload(poisonedPayload), throwsFormatException);
+      final repaired = SyncMerge.validatePayloadWithRepair(poisonedPayload);
+      expect(repaired.repaired, isTrue);
+      expect(repaired.payload.history.items['Frieren|false|false|false']?.item.date, equals(now - 5000));
+
+      final poisonedCiphertext = SyncCrypto.encryptEnvelope(
+        jsonEncode(poisonedPayload),
+        creds.masterKey,
+        creds.roomId,
+      );
+      server.rooms[creds.roomId] = (
+        tokenHash: SyncCrypto.sha256Hex(creds.writeToken),
+        revision: 1,
+        ciphertext: poisonedCiphertext,
+        expiresAt: now + 30 * 24 * 60 * 60 * 1000,
+      );
+
+      await DatabaseManager.instance.set(
+        kSyncConfigKey,
+        jsonEncode(SyncConfig(
+          roomId: creds.roomId,
+          writeToken: creds.writeToken,
+          masterKey: creds.masterKey,
+          lastRevision: 0,
+          autoSync: false,
+          dirty: false,
+        ).toJson()),
+      );
+
+      final sync = SyncService.instance;
+      sync.configureForTest(baseUrl: 'https://fake.local/api/sync', client: server);
+      final res = await sync.syncNow();
+      expect(res.ok, isTrue);
+
+      // Server room must now be healed at revision 2 and pass strict validation.
+      final healedRoom = server.rooms[creds.roomId]!;
+      expect(healedRoom.revision, equals(2));
+      final healedPlain = jsonDecode(
+        SyncCrypto.decryptEnvelope(healedRoom.ciphertext, creds.masterKey, creds.roomId),
+      );
+      expect(() => SyncMerge.validatePayload(healedPlain), returnsNormally);
+      expect(
+        DatabaseManager.instance.getSync('historyItem:Frieren:false:false:false'),
+        contains('"date":${now - 5000}'),
+      );
+
+      // Local corrupted row with missing/zero date must also self-heal in buildLocalPayload & HistoryControl.
+      await DatabaseManager.instance.set(
+        'historyItem:BrokenLocal:false:false:false',
+        jsonEncode({
+          'title': 'BrokenLocal',
+          'episode': 'Episode 2',
+          'link': 'https://example.com/bl-2',
+          'thumbnailUrl': 'https://img.example/bl.jpg',
+          'date': 0,
+        }),
+      );
+      final payload = await sync.buildLocalPayload();
+      expect(() => SyncMerge.validatePayload(payload.toJson()), returnsNormally);
+      final repairedLocal = jsonDecode(
+        DatabaseManager.instance.getSync('historyItem:BrokenLocal:false:false:false')!,
+      ) as Map<String, dynamic>;
+      expect((repairedLocal['date'] as num).toInt(), greaterThan(0));
+    });
+
+    test('does not delete concurrent history mutations arriving while sync PUT is in flight', () async {
+      const now = 1780000000000;
+      final baseServer = _FakeSyncServer(nowMs: now);
+      final putStarted = Completer<void>();
+      final releasePut = Completer<void>();
+      bool holdNextPut = false;
+
+      final gatedClient = _GatedSyncClient(
+        inner: baseServer,
+        shouldDelay: (req) {
+          if (holdNextPut && req.method.toUpperCase() == 'PUT' && req.url.path.contains('/rooms/')) {
+            holdNextPut = false;
+            return true;
+          }
+          return false;
+        },
+        onDelayed: () {
+          if (!putStarted.isCompleted) putStarted.complete();
+          return releasePut.future;
+        },
+      );
+
+      final sync = SyncService.instance;
+      sync.configureForTest(baseUrl: 'https://fake.local/api/sync', client: gatedClient);
+
+      const existing = HistoryItem(
+        title: 'ExistingShow',
+        episode: 'Episode 1',
+        link: 'https://example.com/existing-1',
+        thumbnailUrl: 'https://img.example/e.jpg',
+        date: now - 10000,
+      );
+      await DatabaseManager.instance.set(existing.storageKey, jsonEncode(existing.toJson()));
+      await sync.createPairingSession();
+
+      // Trigger dirty sync and pause its PUT in flight.
+      holdNextPut = true;
+      baseServer.nowMs += 5000;
+      sync.recordHistoryMutation('ExistingShow|false|false|false');
+      final syncFuture = sync.syncNow();
+      await putStarted.future;
+
+      // While PUT is in flight, user starts streaming a brand-new anime.
+      baseServer.nowMs += 2000;
+      const concurrent = HistoryItem(
+        title: 'ConcurrentAnime',
+        episode: 'Episode 1',
+        link: 'https://example.com/concurrent-1',
+        thumbnailUrl: 'https://img.example/c.jpg',
+        date: now + 7000,
+      );
+      await DatabaseManager.instance.set(concurrent.storageKey, jsonEncode(concurrent.toJson()));
+      sync.recordHistoryMutation('ConcurrentAnime|false|false|false');
+
+      // Release PUT and verify ConcurrentAnime was NOT deleted and dirty stayed true.
+      releasePut.complete();
+      final firstRes = await syncFuture;
+      expect(firstRes.ok, isTrue);
+      expect(
+        DatabaseManager.instance.getSync('historyItem:ConcurrentAnime:false:false:false'),
+        contains('ConcurrentAnime'),
+      );
+      expect(sync.dirty, isTrue);
+
+      // Follow-up sync pushes ConcurrentAnime cleanly to the server.
+      final secondRes = await sync.syncNow();
+      expect(secondRes.ok, isTrue);
+      expect(sync.dirty, isFalse);
+      final creds = jsonDecode(DatabaseManager.instance.getSync(kSyncConfigKey)!) as Map<String, dynamic>;
+      final finalRoom = baseServer.rooms[creds['roomId']]!;
+      final finalPlain = jsonDecode(
+        SyncCrypto.decryptEnvelope(
+          finalRoom.ciphertext,
+          creds['masterKey'] as String,
+          creds['roomId'] as String,
+        ),
+      ) as Map<String, dynamic>;
+      final histItems = (finalPlain['sections']['history']['items'] as Map);
+      expect(histItems.containsKey('ConcurrentAnime|false|false|false'), isTrue);
+    });
+
+    test('preserves pre-init mutations and atomically migrates legacy history keys with valid date', () async {
+      final creds = SyncCrypto.generateRoomCredentials();
+      await DatabaseManager.instance.setBatch({
+        kSyncConfigKey: jsonEncode(SyncConfig(
+          roomId: creds.roomId,
+          writeToken: creds.writeToken,
+          masterKey: creds.masterKey,
+          lastRevision: 1,
+          autoSync: false,
+          dirty: false,
+        ).toJson()),
+        kSyncMetaKey: jsonEncode(SyncMeta(
+          historyUpdatedAt: {'OldShow|false|false|false': 1700000000000},
+        ).toJson()),
+        'historyItem:Bleach:false:false': jsonEncode({
+          'title': 'Bleach',
+          'episode': 'Episode 1',
+          'link': 'https://example.com/b-1',
+          'thumbnailUrl': 'https://img.example/b.jpg',
+          'date': 0,
+        }),
+      });
+
+      final sync = SyncService.instance;
+      sync.configureForTest(baseUrl: 'https://fake.local/api/sync', client: _FailingSyncClient());
+      sync.recordHistoryMutation('EarlyShow|false|false|false');
+      await sync.init();
+      await DatabaseManager.instance.flush();
+
+      expect(sync.dirty, isTrue);
+      final persistedMeta = jsonDecode(DatabaseManager.instance.getSync(kSyncMetaKey)!) as Map<String, dynamic>;
+      final updatedAtMap = persistedMeta['historyUpdatedAt'] as Map<String, dynamic>;
+      expect(updatedAtMap['OldShow|false|false|false'], equals(1700000000000));
+      expect((updatedAtMap['EarlyShow|false|false|false'] as num).toInt(), greaterThan(0));
+
+      // Migrating legacy 3-colon key with corrupted date=0 during skipUpdateDate=true must repair date.
+      const anime = AniStreaming(
+        title: 'Bleach Episode 1',
+        streamingLink: 'https://example.com/stream.mp4',
+        streamingType: 'raw',
+        downloadLink: '',
+        thumbnailUrl: 'https://img.example/b.jpg',
+        resolutionRaw: [],
+        episodeData: EpisodeNavigationData(animeDetail: 'https://example.com/bleach'),
+        reqNonceAction: '',
+        reqResolutionWithNonceAction: '',
+      );
+      await HistoryControl.setHistory(
+        targetData: anime,
+        link: 'https://example.com/b-1',
+        skipUpdateDate: true,
+        additionalData: const HistoryAdditionalData(lastDuration: 75),
+      );
+      expect(DatabaseManager.instance.getSync('historyItem:Bleach:false:false'), isNull);
+      final migrated = jsonDecode(
+        DatabaseManager.instance.getSync('historyItem:Bleach:false:false:false')!,
+      ) as Map<String, dynamic>;
+      expect((migrated['date'] as num).toInt(), greaterThan(0));
+      expect((migrated['lastDuration'] as num).toDouble(), equals(75));
+    });
   });
 
   group('SyncSettingsSection interactive click-through (Light & Dark, narrow & desktop)', () {
@@ -684,5 +926,25 @@ class _FailingSyncClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     throw http.ClientException('Simulated offline error');
+  }
+}
+
+class _GatedSyncClient extends http.BaseClient {
+  final http.Client inner;
+  final bool Function(http.BaseRequest request) shouldDelay;
+  final Future<void> Function() onDelayed;
+
+  _GatedSyncClient({
+    required this.inner,
+    required this.shouldDelay,
+    required this.onDelayed,
+  });
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (shouldDelay(request)) {
+      await onDelayed();
+    }
+    return inner.send(request);
   }
 }

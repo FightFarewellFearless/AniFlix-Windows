@@ -64,6 +64,8 @@ class HistoryControl {
           (episodeIndex >= 0 ? rawTitle.substring(0, episodeIndex) : rawTitle).trim();
     }
 
+    if (title.isEmpty) return;
+
     final bool novelFlag = isNovel == true;
     final bool comicsFlag = !novelFlag && isComics == true;
     final bool movieFlag = !novelFlag && !comicsFlag && isMovie == true;
@@ -72,47 +74,77 @@ class HistoryControl {
     final dataKey = 'historyItem:$title:$comicsFlag:$movieFlag:$novelFlag';
     final legacyDataKey = 'historyItem:$title:$comicsFlag:$movieFlag';
 
-    String? existing = await db.get(dataKey);
+    await db.mutate((tx) async {
+      String? existing = await tx.get(dataKey);
+      final deleteKeys = <String>[];
 
-    if (existing == null && !novelFlag) {
-      final legacyExist = await db.get(legacyDataKey);
-      if (legacyExist != null) {
-        existing = legacyExist;
-        await db.delete(legacyDataKey);
+      if (existing == null && !novelFlag) {
+        final legacyExist = await tx.get(legacyDataKey);
+        if (legacyExist != null) {
+          existing = legacyExist;
+          deleteKeys.add(legacyDataKey);
+        }
       }
-    }
 
-    final existingItem = existing != null
-        ? HistoryItem.fromJson(jsonDecode(existing) as Map<String, dynamic>)
-        : null;
+      HistoryItem? existingItem;
+      if (existing != null) {
+        try {
+          final decoded = jsonDecode(existing);
+          if (decoded is Map) {
+            existingItem = HistoryItem.fromJson(Map<String, dynamic>.from(decoded));
+          }
+        } catch (_) {
+          existingItem = null;
+        }
+      }
 
-    final updated = HistoryItem(
-      title: title,
-      episode: episode,
-      link: link,
-      thumbnailUrl: thumbnailUrl,
-      date: skipUpdateDate
-          ? (existingItem?.date ?? DateTime.now().millisecondsSinceEpoch)
-          : DateTime.now().millisecondsSinceEpoch,
-      isMovie: novelFlag || comicsFlag ? false : (movieFlag ? true : null),
-      isComics: novelFlag ? false : (comicsFlag ? true : null),
-      isNovel: novelFlag ? true : null,
-      resolution: additionalData?.resolution ?? existingItem?.resolution,
-      lastDuration: additionalData?.lastDuration ?? existingItem?.lastDuration,
-    );
+      final int? existingDate =
+          (existingItem != null && existingItem.date > 0) ? existingItem.date : null;
+      final int nextDate = (skipUpdateDate && existingDate != null)
+          ? existingDate
+          : DateTime.now().millisecondsSinceEpoch;
 
-    // DatabaseManager maintains `historyKeys` in memory sorted by `date` and skips
-    // no-op writes, so only this single ~300-byte entry is ever written to SQLite WAL.
-    await db.set(dataKey, jsonEncode(updated.toJson()));
-    SyncService.instance.recordHistoryMutation(
-      SyncMerge.canonicalMediaKey(
+      final rawDuration = additionalData?.lastDuration ?? existingItem?.lastDuration;
+      final double? safeDuration =
+          (rawDuration != null && rawDuration.isFinite && rawDuration >= 0)
+              ? rawDuration
+              : null;
+
+      final updated = HistoryItem(
         title: title,
-        isComics: comicsFlag,
-        isMovie: movieFlag,
-        isNovel: novelFlag,
-      ),
-      isProgressOnly: skipUpdateDate,
-    );
+        episode: episode,
+        link: link,
+        thumbnailUrl: thumbnailUrl,
+        date: nextDate,
+        isMovie: novelFlag || comicsFlag ? false : (movieFlag ? true : null),
+        isComics: novelFlag ? false : (comicsFlag ? true : null),
+        isNovel: novelFlag ? true : null,
+        resolution: additionalData?.resolution ?? existingItem?.resolution,
+        lastDuration: safeDuration,
+      );
+
+      final encoded = jsonEncode(updated.toJson());
+      // DatabaseManager maintains `historyKeys` in memory sorted by `date` and skips
+      // no-op writes, so only this single ~300-byte entry is ever written to SQLite WAL.
+      if (deleteKeys.isEmpty) {
+        await tx.set(dataKey, encoded);
+      } else {
+        await tx.setBatch({dataKey: encoded}, deleteKeys: deleteKeys);
+      }
+
+      // Record mutation before releasing the DB queue so an in-flight sync sees it atomically.
+      final bool isProgressOnly =
+          skipUpdateDate && existingDate != null && deleteKeys.isEmpty;
+      SyncService.instance.recordHistoryMutation(
+        SyncMerge.canonicalMediaKey(
+          title: title,
+          isComics: comicsFlag,
+          isMovie: movieFlag,
+          isNovel: novelFlag,
+        ),
+        isProgressOnly: isProgressOnly,
+      );
+    });
   }
 
   /// Port of `src/utils/setFilmStreamHistory.ts` (called on initial stream open,

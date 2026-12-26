@@ -379,7 +379,11 @@ class SyncMerge {
     return out;
   }
 
-  static HistoryItem _validateHistoryItem(Object? raw) {
+  static ({HistoryItem item, bool repaired}) _validateHistoryItem(
+    Object? raw, {
+    bool salvage = false,
+    int? fallbackDate,
+  }) {
     if (raw is! Map) throw const FormatException('Item riwayat sync tidak valid');
     final title = raw['title'];
     final link = raw['link'];
@@ -388,31 +392,65 @@ class SyncMerge {
     final ep = raw['episode'];
     final res = raw['resolution'];
     final dur = raw['lastDuration'];
-    if (title is! String ||
-        title.trim().isEmpty ||
-        link is! String ||
-        thumb is! String ||
-        !_isValidNonNegNum(date) ||
-        (ep != null && ep is! String) ||
-        (res != null && res is! String) ||
-        (dur != null && (dur is! num || !dur.isFinite))) {
+
+    if (title is! String || title.trim().isEmpty || link is! String) {
       throw const FormatException('Field item riwayat sync tidak valid');
     }
-    return HistoryItem(
-      title: title.trim(),
-      episode: ep as String?,
-      link: link,
-      thumbnailUrl: thumb,
-      date: (date as num).toInt(),
-      isMovie: raw['isMovie'] == true,
-      isComics: raw['isComics'] == true,
-      isNovel: raw['isNovel'] == true,
-      resolution: res as String?,
-      lastDuration: (dur as num?)?.toDouble(),
+
+    bool repaired = false;
+
+    final String safeThumb;
+    if (thumb is String) {
+      safeThumb = thumb;
+    } else if (salvage && thumb == null) {
+      safeThumb = '';
+      repaired = true;
+    } else {
+      throw const FormatException('Field item riwayat sync tidak valid');
+    }
+
+    final int safeDate;
+    if (_isValidNonNegNum(date)) {
+      safeDate = (date as num).toInt();
+    } else if (salvage && date == null && _isValidNonNegNum(fallbackDate)) {
+      safeDate = fallbackDate!;
+      repaired = true;
+    } else {
+      throw const FormatException('Field item riwayat sync tidak valid');
+    }
+
+    if (ep != null && ep is! String) {
+      throw const FormatException('Field item riwayat sync tidak valid');
+    }
+    if (res != null && res is! String) {
+      throw const FormatException('Field item riwayat sync tidak valid');
+    }
+    if (dur != null && (dur is! num || !dur.isFinite)) {
+      throw const FormatException('Field item riwayat sync tidak valid');
+    }
+
+    return (
+      repaired: repaired,
+      item: HistoryItem(
+        title: title.trim(),
+        episode: ep as String?,
+        link: link,
+        thumbnailUrl: safeThumb,
+        date: safeDate,
+        isMovie: raw['isMovie'] == true,
+        isComics: raw['isComics'] == true,
+        isNovel: raw['isNovel'] == true,
+        resolution: res as String?,
+        lastDuration: (dur as num?)?.toDouble(),
+      ),
     );
   }
 
-  static WatchLaterItem _validateWatchLaterItem(Object? raw) {
+  static ({WatchLaterItem item, bool repaired}) _validateWatchLaterItem(
+    Object? raw, {
+    bool salvage = false,
+    int? fallbackDate,
+  }) {
     if (raw is! Map) throw const FormatException('Item tonton nanti sync tidak valid');
     final title = raw['title'];
     final link = raw['link'];
@@ -421,31 +459,206 @@ class SyncMerge {
     final thumb = raw['thumbnailUrl'];
     final date = raw['date'];
     final genre = raw['genre'];
-    if (title is! String ||
-        title.trim().isEmpty ||
-        link is! String ||
-        rating is! String ||
-        releaseYear is! String ||
-        thumb is! String ||
-        !_isValidNonNegNum(date) ||
-        genre is! List) {
+
+    if (title is! String || title.trim().isEmpty || link is! String) {
       throw const FormatException('Field item tonton nanti sync tidak valid');
     }
-    return WatchLaterItem(
-      link: link,
-      title: title.trim(),
-      rating: rating,
-      releaseYear: releaseYear,
-      thumbnailUrl: thumb,
-      date: (date as num).toInt(),
-      genre: genre.map((e) => e.toString()).toList(),
-      isMovie: raw['isMovie'] == true,
-      isComics: raw['isComics'] == true,
-      isNovel: raw['isNovel'] == true,
+
+    bool repaired = false;
+
+    String readStr(Object? v) {
+      if (v is String) return v;
+      if (salvage && v == null) {
+        repaired = true;
+        return '';
+      }
+      throw const FormatException('Field item tonton nanti sync tidak valid');
+    }
+
+    final safeRating = readStr(rating);
+    final safeReleaseYear = readStr(releaseYear);
+    final safeThumb = readStr(thumb);
+
+    final int safeDate;
+    if (_isValidNonNegNum(date)) {
+      safeDate = (date as num).toInt();
+    } else if (salvage && date == null && _isValidNonNegNum(fallbackDate)) {
+      safeDate = fallbackDate!;
+      repaired = true;
+    } else {
+      throw const FormatException('Field item tonton nanti sync tidak valid');
+    }
+
+    final List<String> safeGenre;
+    if (genre is List) {
+      safeGenre = genre.map((e) => e.toString()).toList();
+    } else if (salvage && genre == null) {
+      safeGenre = const [];
+      repaired = true;
+    } else {
+      throw const FormatException('Field item tonton nanti sync tidak valid');
+    }
+
+    return (
+      repaired: repaired,
+      item: WatchLaterItem(
+        link: link,
+        title: title.trim(),
+        rating: safeRating,
+        releaseYear: safeReleaseYear,
+        thumbnailUrl: safeThumb,
+        date: safeDate,
+        genre: safeGenre,
+        isMovie: raw['isMovie'] == true,
+        isComics: raw['isComics'] == true,
+        isNovel: raw['isNovel'] == true,
+      ),
     );
   }
 
-  static SyncPayloadV1 validatePayload(Object? raw) {
+  static ({HistoryItem item, bool repaired})? sanitizeLocalHistoryItem(
+    Object? raw,
+    int fallbackDate,
+  ) {
+    if (raw is! Map) return null;
+    final title = raw['title'];
+    final link = raw['link'];
+    if (title is! String || title.trim().isEmpty || link is! String) return null;
+
+    final safeFallback =
+        fallbackDate > 0 ? fallbackDate : DateTime.now().millisecondsSinceEpoch;
+    bool repaired = false;
+
+    final thumbRaw = raw['thumbnailUrl'];
+    final String safeThumb;
+    if (thumbRaw is String) {
+      safeThumb = thumbRaw;
+    } else {
+      safeThumb = '';
+      repaired = true;
+    }
+
+    final dateRaw = raw['date'];
+    final int safeDate;
+    if (dateRaw is num && dateRaw.isFinite && dateRaw > 0) {
+      safeDate = dateRaw.toInt();
+    } else {
+      safeDate = safeFallback;
+      repaired = true;
+    }
+
+    final epRaw = raw['episode'];
+    final String? safeEp;
+    if (epRaw is String) {
+      safeEp = epRaw;
+    } else if (epRaw == null) {
+      safeEp = null;
+    } else {
+      safeEp = null;
+      repaired = true;
+    }
+
+    final resRaw = raw['resolution'];
+    final String? safeRes;
+    if (resRaw is String) {
+      safeRes = resRaw;
+    } else if (resRaw == null) {
+      safeRes = null;
+    } else {
+      safeRes = null;
+      repaired = true;
+    }
+
+    final durRaw = raw['lastDuration'];
+    final double? safeDur;
+    if (durRaw is num && durRaw.isFinite && durRaw >= 0) {
+      safeDur = durRaw.toDouble();
+    } else if (durRaw == null) {
+      safeDur = null;
+    } else {
+      safeDur = null;
+      repaired = true;
+    }
+
+    return (
+      repaired: repaired,
+      item: HistoryItem(
+        title: title.trim(),
+        episode: safeEp,
+        link: link,
+        thumbnailUrl: safeThumb,
+        date: safeDate,
+        isMovie: raw['isMovie'] == true,
+        isComics: raw['isComics'] == true,
+        isNovel: raw['isNovel'] == true,
+        resolution: safeRes,
+        lastDuration: safeDur,
+      ),
+    );
+  }
+
+  static ({WatchLaterItem item, bool repaired})? sanitizeLocalWatchLaterItem(
+    Object? raw,
+    int fallbackDate,
+  ) {
+    if (raw is! Map) return null;
+    final title = raw['title'];
+    final link = raw['link'];
+    if (title is! String || title.trim().isEmpty || link is! String) return null;
+
+    final safeFallback =
+        fallbackDate > 0 ? fallbackDate : DateTime.now().millisecondsSinceEpoch;
+    bool repaired = false;
+
+    String coerceStr(Object? v) {
+      if (v is String) return v;
+      repaired = true;
+      return '';
+    }
+
+    final safeRating = coerceStr(raw['rating']);
+    final safeReleaseYear = coerceStr(raw['releaseYear']);
+    final safeThumb = coerceStr(raw['thumbnailUrl']);
+
+    final dateRaw = raw['date'];
+    final int safeDate;
+    if (dateRaw is num && dateRaw.isFinite && dateRaw > 0) {
+      safeDate = dateRaw.toInt();
+    } else {
+      safeDate = safeFallback;
+      repaired = true;
+    }
+
+    final genreRaw = raw['genre'];
+    final List<String> safeGenre;
+    if (genreRaw is List) {
+      safeGenre = genreRaw.map((e) => e.toString()).toList();
+    } else {
+      safeGenre = const [];
+      repaired = true;
+    }
+
+    return (
+      repaired: repaired,
+      item: WatchLaterItem(
+        link: link,
+        title: title.trim(),
+        rating: safeRating,
+        releaseYear: safeReleaseYear,
+        thumbnailUrl: safeThumb,
+        date: safeDate,
+        genre: safeGenre,
+        isMovie: raw['isMovie'] == true,
+        isComics: raw['isComics'] == true,
+        isNovel: raw['isNovel'] == true,
+      ),
+    );
+  }
+
+  static ({SyncPayloadV1 payload, bool repaired}) _validatePayloadInternal(
+    Object? raw, {
+    required bool salvage,
+  }) {
     if (raw is! Map) throw const FormatException('Payload sync bukan objek');
     if (raw['schemaVersion'] != kSyncSchemaVersion) {
       throw const FormatException('Versi skema sync tidak didukung');
@@ -464,6 +677,9 @@ class SyncMerge {
       throw const FormatException('Struktur kategori sync tidak valid');
     }
 
+    bool repaired = false;
+    final savedAt = (raw['savedAt'] as num).toInt();
+
     if (!_isValidNonNegNum(hRaw['clearedAllAt']) || hRaw['items'] is! Map) {
       throw const FormatException('Data riwayat sync tidak valid');
     }
@@ -473,9 +689,16 @@ class SyncMerge {
       if (val is! Map || !_isValidNonNegNum(val['updatedAt'])) {
         throw const FormatException('Entri riwayat sync tidak valid');
       }
+      final updatedAt = (val['updatedAt'] as num).toInt();
+      final validated = _validateHistoryItem(
+        val['item'],
+        salvage: salvage,
+        fallbackDate: updatedAt > 0 ? updatedAt : savedAt,
+      );
+      if (validated.repaired) repaired = true;
       historyItems[entry.key.toString()] = SyncHistoryEntry(
-        item: _validateHistoryItem(val['item']),
-        updatedAt: (val['updatedAt'] as num).toInt(),
+        item: validated.item,
+        updatedAt: updatedAt,
       );
     }
 
@@ -488,9 +711,16 @@ class SyncMerge {
       if (val is! Map || !_isValidNonNegNum(val['updatedAt'])) {
         throw const FormatException('Entri tonton nanti sync tidak valid');
       }
+      final updatedAt = (val['updatedAt'] as num).toInt();
+      final validated = _validateWatchLaterItem(
+        val['item'],
+        salvage: salvage,
+        fallbackDate: updatedAt > 0 ? updatedAt : savedAt,
+      );
+      if (validated.repaired) repaired = true;
       wlItems[entry.key.toString()] = SyncWatchLaterEntry(
-        item: _validateWatchLaterItem(val['item']),
-        updatedAt: (val['updatedAt'] as num).toInt(),
+        item: validated.item,
+        updatedAt: updatedAt,
       );
     }
 
@@ -528,25 +758,36 @@ class SyncMerge {
       );
     }
 
-    return SyncPayloadV1(
-      savedAt: (raw['savedAt'] as num).toInt(),
-      history: SyncCollectionSection(
-        clearedAllAt: (hRaw['clearedAllAt'] as num).toInt(),
-        items: historyItems,
-        tombstones: _validateTombstones(hRaw['tombstones']),
+    return (
+      repaired: repaired,
+      payload: SyncPayloadV1(
+        savedAt: savedAt,
+        history: SyncCollectionSection(
+          clearedAllAt: (hRaw['clearedAllAt'] as num).toInt(),
+          items: historyItems,
+          tombstones: _validateTombstones(hRaw['tombstones']),
+        ),
+        watchLater: SyncCollectionSection(
+          clearedAllAt: (wRaw['clearedAllAt'] as num).toInt(),
+          items: wlItems,
+          tombstones: _validateTombstones(wRaw['tombstones']),
+        ),
+        searchHistory: SyncCollectionSection(
+          clearedAllAt: (sRaw['clearedAllAt'] as num).toInt(),
+          items: searchItems,
+          tombstones: _validateTombstones(sRaw['tombstones']),
+        ),
+        settings: settingsValues,
       ),
-      watchLater: SyncCollectionSection(
-        clearedAllAt: (wRaw['clearedAllAt'] as num).toInt(),
-        items: wlItems,
-        tombstones: _validateTombstones(wRaw['tombstones']),
-      ),
-      searchHistory: SyncCollectionSection(
-        clearedAllAt: (sRaw['clearedAllAt'] as num).toInt(),
-        items: searchItems,
-        tombstones: _validateTombstones(sRaw['tombstones']),
-      ),
-      settings: settingsValues,
     );
+  }
+
+  static SyncPayloadV1 validatePayload(Object? raw) {
+    return _validatePayloadInternal(raw, salvage: false).payload;
+  }
+
+  static ({SyncPayloadV1 payload, bool repaired}) validatePayloadWithRepair(Object? raw) {
+    return _validatePayloadInternal(raw, salvage: true);
   }
 
   static SyncHistoryEntry _resolveHistoryWinner(SyncHistoryEntry a, SyncHistoryEntry b) {

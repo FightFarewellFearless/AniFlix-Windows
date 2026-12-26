@@ -11,6 +11,28 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../models/history.dart';
 import '../models/watch_later.dart';
 
+class DatabaseTransaction {
+  final DatabaseManager _db;
+  const DatabaseTransaction._(this._db);
+
+  String? getSync(String key) => _db.getSync(key);
+  Future<String?> get(String key) => _db.get(key);
+  List<String> get historyKeys => _db.historyKeys;
+  List<String> getAllKeysSync() => _db.getAllKeysSync();
+
+  Future<void> set(String key, String value) => _db._setInternal(key, value);
+
+  Future<void> setBatch(
+    Map<String, String> entries, {
+    List<String> deleteKeys = const [],
+    bool notify = true,
+  }) =>
+      _db._setBatchInternal(entries, deleteKeys: deleteKeys, notify: notify);
+
+  Future<void> delete(String key) => _db._deleteInternal(key);
+  Future<void> clearAllHistory() => _db._clearAllHistoryInternal();
+}
+
 class DatabaseManager extends ChangeNotifier {
   static final DatabaseManager instance = DatabaseManager._();
   DatabaseManager._();
@@ -20,9 +42,39 @@ class DatabaseManager extends ChangeNotifier {
   final List<String> _historyOrder = [];
   final Map<String, int> _historyDates = {};
   bool _initialized = false;
+  Future<void>? _activeWrite;
 
   /// Counts actual SQLite disk mutations executed during this session (useful for diagnostics/tests).
   int debugDiskWriteCount = 0;
+
+  Future<T> _enqueue<T>(Future<T> Function() task) async {
+    final prev = _activeWrite;
+    final done = Completer<void>();
+    _activeWrite = done.future;
+    try {
+      if (prev != null) {
+        await prev;
+      }
+      return await task();
+    } finally {
+      if (identical(_activeWrite, done.future)) {
+        _activeWrite = null;
+      }
+      done.complete();
+    }
+  }
+
+  /// Waits for all queued database mutations to finish committing.
+  Future<void> flush() async {
+    while (_activeWrite != null) {
+      await _activeWrite;
+    }
+  }
+
+  /// Runs a read-modify-write block serialized against all other database writes.
+  Future<T> mutate<T>(Future<T> Function(DatabaseTransaction tx) action) {
+    return _enqueue(() => action(DatabaseTransaction._(this)));
+  }
 
   static const List<String> defaultKeys = [
     'audioMixingMode',
@@ -172,6 +224,7 @@ class DatabaseManager extends ChangeNotifier {
             await db.rawQuery('PRAGMA journal_mode = WAL;');
             await db.execute('PRAGMA synchronous = NORMAL;');
             await db.execute('PRAGMA wal_autocheckpoint = 1000;');
+            await db.execute('PRAGMA busy_timeout = 5000;');
           } catch (_) {}
         },
         onCreate: (db, version) async {
@@ -308,10 +361,14 @@ class DatabaseManager extends ChangeNotifier {
     return null;
   }
 
-  Future<void> set(String key, String value) async {
+  Future<void> set(String key, String value) {
+    return _enqueue(() => _setInternal(key, value));
+  }
+
+  Future<void> _setInternal(String key, String value) async {
     if (key == 'historyKeyCollectionsOrder') {
       if (value.trim() == '[]') {
-        await clearAllHistory();
+        await _clearAllHistoryInternal();
       }
       return;
     }
@@ -338,6 +395,16 @@ class DatabaseManager extends ChangeNotifier {
 
   /// Executes multiple inserts/updates and deletes inside a single SQLite transaction.
   Future<void> setBatch(
+    Map<String, String> entries, {
+    List<String> deleteKeys = const [],
+    bool notify = true,
+  }) {
+    return _enqueue(
+      () => _setBatchInternal(entries, deleteKeys: deleteKeys, notify: notify),
+    );
+  }
+
+  Future<void> _setBatchInternal(
     Map<String, String> entries, {
     List<String> deleteKeys = const [],
     bool notify = true,
@@ -398,9 +465,13 @@ class DatabaseManager extends ChangeNotifier {
     }
   }
 
-  Future<void> delete(String key) async {
+  Future<void> delete(String key) {
+    return _enqueue(() => _deleteInternal(key));
+  }
+
+  Future<void> _deleteInternal(String key) async {
     if (key == 'historyKeyCollectionsOrder') {
-      await clearAllHistory();
+      await _clearAllHistoryInternal();
       return;
     }
     if (!_cache.containsKey(key)) return;
@@ -419,7 +490,11 @@ class DatabaseManager extends ChangeNotifier {
   }
 
   /// Clears all `historyItem:*` entries in a single SQLite statement instead of N transactions.
-  Future<void> clearAllHistory() async {
+  Future<void> clearAllHistory() {
+    return _enqueue(_clearAllHistoryInternal);
+  }
+
+  Future<void> _clearAllHistoryInternal() async {
     final hadHistory = _historyOrder.isNotEmpty ||
         _cache.keys.any((k) => k.startsWith('historyItem:'));
     if (!hadHistory) return;
@@ -642,11 +717,13 @@ class DatabaseManager extends ChangeNotifier {
 
   @visibleForTesting
   Future<void> closeForTest() async {
+    await flush();
     await _db?.close();
     _db = null;
     _cache.clear();
     _historyOrder.clear();
     _historyDates.clear();
+    _activeWrite = null;
     debugDiskWriteCount = 0;
     _initialized = false;
   }
