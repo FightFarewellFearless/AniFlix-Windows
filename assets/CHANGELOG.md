@@ -1,3 +1,6 @@
+# v0.2.2 - (29-Desember-2026)
+## Diperbaiki
+- [Komiku] Memperbaiki data komik
 # v0.2.1 - (26-Desember-2026)
 ## Diperbaiki
 - Memperbaiki banyak sekali masalah dan bug pada fitur sinkronisasi data antar perangkat
