@@ -27,7 +27,9 @@ class Comics1Scraper {
   static const String baseUrl = 'https://$domain';
   static const String apiUrl = 'https://$apiDomain';
   static const String imageCoverBaseUrl = 'https://cover.softdevices.my.id/softkomik-cover';
-  static const String _chapterEncryptionKey = 'nYTInq9MwR4pWa8yeXtu/2iO3t9nGP65WHpWEvqpEdU=';
+  static const String _defaultChapterEncryptionKey =
+      '8671ddc37c4897a30978d9ecca3fb99719ce36614e479616ce087c9e0be3b877';
+  static String _chapterEncryptionKey = _defaultChapterEncryptionKey;
 
   static String _cookie = '';
   static Comics1Session? _currentSession;
@@ -177,6 +179,105 @@ class Comics1Scraper {
     }).toList();
   }
 
+  static Map<String, dynamic>? _tryDecryptJsonPayload(String encryptedPayload, String key) {
+    try {
+      final decrypted = CryptoJsDecrypt.decrypt(encryptedPayload, key);
+      if (decrypted.isEmpty) return null;
+      final decoded = jsonDecode(decrypted);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static List<String> _extractCandidateEncryptionKeys(String scriptText) {
+    final candidates = <String>{};
+    final literalRe = RegExp(r'''AES\.decrypt\(\s*[^,]+,\s*["']([^"']{16,128})["']\s*\)''');
+    for (final match in literalRe.allMatches(scriptText)) {
+      final key = match.group(1);
+      if (key != null && key.isNotEmpty) {
+        candidates.add(key);
+      }
+    }
+
+    final varRefRe = RegExp(r'''AES\.decrypt\(\s*[^,]+,\s*([A-Za-z_$][\w$]*)\s*\)''');
+    final varNames = <String>{};
+    for (final match in varRefRe.allMatches(scriptText)) {
+      final name = match.group(1);
+      if (name != null && name.isNotEmpty) {
+        varNames.add(name);
+      }
+    }
+
+    for (final varName in varNames) {
+      final assignRe = RegExp(
+        '''(?:const|let|var|,)\\s*${RegExp.escape(varName)}\\s*=\\s*["']([^"']{16,128})["']''',
+      );
+      for (final match in assignRe.allMatches(scriptText)) {
+        final key = match.group(1);
+        if (key != null && key.isNotEmpty) {
+          candidates.add(key);
+        }
+      }
+    }
+
+    return candidates.toList();
+  }
+
+  static Future<Map<String, dynamic>> _decryptPayload(
+    String encryptedPayload,
+    String htmlText,
+  ) async {
+    final cached = _tryDecryptJsonPayload(encryptedPayload, _chapterEncryptionKey);
+    if (cached != null) return cached;
+
+    final doc = html_parser.parse(htmlText);
+    final scriptSources = doc
+        .querySelectorAll('script[src]')
+        .map((e) => e.attributes['src'] ?? '')
+        .where((src) => src.contains('/_next/static/chunks/'))
+        .toList();
+
+    final pageChunks = scriptSources
+        .where((src) => src.contains('/_next/static/chunks/pages/') && !src.contains('/pages/_app-'))
+        .toList()
+        .reversed
+        .toList();
+    final boilerplateRe = RegExp(r'/_next/static/chunks/(?:polyfills|webpack|framework|main)-');
+    final otherChunks = scriptSources
+        .where((src) => !pageChunks.contains(src) && !boilerplateRe.hasMatch(src))
+        .toList()
+        .reversed
+        .toList();
+    final orderedChunks = [...pageChunks, ...otherChunks];
+
+    final triedKeys = <String>{_chapterEncryptionKey};
+    for (final src in orderedChunks) {
+      final scriptUrl = Uri.parse(baseUrl).resolve(src);
+      final scriptRes = await http
+          .get(
+            scriptUrl,
+            headers: {
+              'User-Agent': deviceUserAgent,
+              if (_cookie.isNotEmpty) 'Cookie': _cookie,
+            },
+          )
+          .timeout(const Duration(seconds: 30));
+      if (scriptRes.statusCode < 200 || scriptRes.statusCode >= 300) continue;
+
+      for (final candidateKey in _extractCandidateEncryptionKeys(scriptRes.body)) {
+        if (!triedKeys.add(candidateKey)) continue;
+        final decrypted = _tryDecryptJsonPayload(encryptedPayload, candidateKey);
+        if (decrypted != null) {
+          _chapterEncryptionKey = candidateKey;
+          return decrypted;
+        }
+      }
+    }
+
+    throw Exception('Failed to decrypt payload');
+  }
+
   static Future<Map<String, dynamic>> _getComicDetailPayload(String url) async {
     final res = await http
         .get(
@@ -197,8 +298,7 @@ class Comics1Scraper {
     if (encryptedPayload is! String) {
       throw Exception('Failed to extract encrypted detail payload');
     }
-    final decrypted = CryptoJsDecrypt.decrypt(encryptedPayload, _chapterEncryptionKey);
-    return jsonDecode(decrypted) as Map<String, dynamic>;
+    return _decryptPayload(encryptedPayload, res.body);
   }
 
   static Future<ComicsDetail> getDetailFromUrl(String url) async {
@@ -305,9 +405,7 @@ class Comics1Scraper {
     if (htmlEnc is! String) {
       throw Exception('Failed to extract encrypted chapter HTML payload');
     }
-    final htmlPayload = jsonDecode(
-      CryptoJsDecrypt.decrypt(htmlEnc, _chapterEncryptionKey),
-    ) as Map<String, dynamic>;
+    final htmlPayload = await _decryptPayload(htmlEnc, data);
 
     final htmlChapter = htmlPayload['data'] as Map<String, dynamic>;
     final htmlChapterData = htmlChapter['data'] as Map<String, dynamic>;
@@ -334,9 +432,7 @@ class Comics1Scraper {
     if (encPayload is! String) {
       throw Exception('Failed to extract encrypted chapter payload');
     }
-    final jsonPage = (jsonDecode(
-      CryptoJsDecrypt.decrypt(encPayload, _chapterEncryptionKey),
-    ) as Map<String, dynamic>)['data'] as Map<String, dynamic>;
+    final jsonPage = (await _decryptPayload(encPayload, data))['data'] as Map<String, dynamic>;
 
     final komik = jsonPage['komik'] as Map<String, dynamic>;
     final title = (komik['title'] as String?) ?? '';

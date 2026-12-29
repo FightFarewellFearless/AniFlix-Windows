@@ -6,7 +6,7 @@ import '../services/device_user_agent.dart';
 
 class Comics2Scraper {
   static const String alias = 'komikindo';
-  static const String domain = '$alias.ch';
+  static const String domain = 's1.$alias.ceo';
   static const String baseUrl = 'https://$domain';
 
   static String _normalizeUrl(String? url) {
@@ -21,21 +21,25 @@ class Comics2Scraper {
         .timeout(const Duration(seconds: 40));
 
     final doc = html_parser.parse(res.body);
-    return doc.querySelectorAll('.animepost').map((el) {
-      final title = el.querySelector('.bigors .tt h3 a')?.text.trim() ?? '';
-      final detailUrl = el.querySelector('.animposx > a')?.attributes['href'] ?? '';
-      var thumbnailUrl = el.querySelector('.limit img')?.attributes['src'] ?? '';
-      if (thumbnailUrl.contains('data:image')) {
-        thumbnailUrl = el.querySelector('.limit img')?.attributes['data-src'] ?? '';
+    return doc.querySelectorAll('article.k3-card').map((el) {
+      final title = el.querySelector('.k3-copy h3 a')?.text.trim() ?? '';
+      final detailUrl =
+          el.querySelector('a.k3-picture')?.attributes['href'] ??
+          el.querySelector('.k3-copy h3 a')?.attributes['href'] ??
+          '';
+      var thumbnailUrl = el.querySelector('.k3-pic img')?.attributes['src'] ?? '';
+      if (thumbnailUrl.isEmpty || thumbnailUrl.contains('data:image')) {
+        thumbnailUrl = el.querySelector('.k3-pic img')?.attributes['data-src'] ?? '';
       }
 
-      final typeClass = (el.querySelector('.limit span.typeflag')?.className ?? '').toLowerCase();
+      final typeRaw = (el.attributes['data-kind'] ?? el.querySelector('.k3-pill')?.text ?? '')
+          .toLowerCase();
       var type = 'Manga';
-      if (typeClass.contains('manhwa')) type = 'Manhwa';
-      if (typeClass.contains('manhua')) type = 'Manhua';
+      if (typeRaw.contains('manhwa')) type = 'Manhwa';
+      if (typeRaw.contains('manhua')) type = 'Manhua';
 
-      final latestChapter = el.querySelector('.bigors .adds .lsch a')?.text.trim() ?? '';
-      final updatedAt = el.querySelector('.bigors .adds .lsch .datech')?.text.trim() ?? '';
+      final latestChapter = el.querySelector('.k3-by a.k3-ch')?.text.trim() ?? '';
+      final updatedAt = el.querySelector('.k3-by .k3-time')?.text.trim() ?? '';
 
       return LatestComicsRelease(
         title: title,
@@ -53,14 +57,14 @@ class Comics2Scraper {
         .get(Uri.parse(url), headers: {'User-Agent': deviceUserAgent})
         .timeout(const Duration(seconds: 40));
     final doc = html_parser.parse(res.body);
-    final infoRoot = doc.querySelector('.infoanime') ?? doc.body!;
+    final infoRoot = doc.querySelector('.ks-profile') ?? doc.body!;
 
     final title = (infoRoot.querySelector('.entry-title')?.text ?? '')
         .replaceFirst(RegExp(r'^Komik\s+', caseSensitive: false), '')
         .trim();
 
-    String findSpe(String label) {
-      for (final span in infoRoot.querySelectorAll('.infox .spe span')) {
+    String findFact(String label) {
+      for (final span in doc.querySelectorAll('.ks-facts span')) {
         if (span.text.contains(label)) {
           return span.text.replaceFirst(label, '').trim();
         }
@@ -68,27 +72,47 @@ class Comics2Scraper {
       return '';
     }
 
-    final altTitle = findSpe('Judul Alternatif:');
-    final statusRaw = findSpe('Status:');
-    final status = statusRaw.toLowerCase() == 'berjalan' ? 'Ongoing' : 'Tamat';
-    final authorRaw = findSpe('Pengarang:');
+    final altTitle = findFact('Judul Alternatif:');
+    final statusRaw = infoRoot.querySelector('.ks-status')?.text.trim().isNotEmpty == true
+        ? infoRoot.querySelector('.ks-status')!.text.trim()
+        : findFact('Status:');
+    final statusLower = statusRaw.toLowerCase();
+    final status = (statusLower == 'berjalan' || statusLower == 'ongoing') ? 'Ongoing' : 'Tamat';
+    final authorRaw = infoRoot.querySelector('.ks-credits')?.text.trim().isNotEmpty == true
+        ? infoRoot.querySelector('.ks-credits')!.text.trim()
+        : findFact('Pengarang:');
     final author = authorRaw.isEmpty ? null : authorRaw;
 
-    String typeRaw = '';
-    for (final span in infoRoot.querySelectorAll('.infox .spe span')) {
-      if (span.text.contains('Jenis Komik:')) {
-        typeRaw = span.querySelector('a')?.text.trim() ?? '';
-        break;
+    String typeRaw = infoRoot.querySelector('.ks-kicker a')?.text.trim() ?? '';
+    if (typeRaw.isEmpty) {
+      for (final span in doc.querySelectorAll('.ks-facts span')) {
+        if (span.text.contains('Jenis Komik:')) {
+          typeRaw = span.querySelector('a')?.text.trim() ?? '';
+          break;
+        }
       }
     }
     var type = 'Manga';
     if (typeRaw.toLowerCase() == 'manhwa') type = 'Manhwa';
     if (typeRaw.toLowerCase() == 'manhua') type = 'Manhua';
 
-    final thumbnailUrl = infoRoot.querySelector('.thumb img')?.attributes['src'] ?? '';
+    var thumbnailUrl =
+        infoRoot.querySelector('.ks-volume img')?.attributes['src'] ??
+        infoRoot.querySelector('.ks-cover img')?.attributes['src'] ??
+        '';
+    if (thumbnailUrl.isEmpty || thumbnailUrl.contains('data:image')) {
+      thumbnailUrl =
+          infoRoot.querySelector('.ks-volume img')?.attributes['data-src'] ??
+          infoRoot.querySelector('.ks-cover img')?.attributes['data-src'] ??
+          '';
+    }
 
     final genresSet = <String>{};
-    for (final span in infoRoot.querySelectorAll('.infox .spe span')) {
+    for (final a in infoRoot.querySelectorAll('.ks-genres a')) {
+      final t = a.text.trim();
+      if (t.isNotEmpty) genresSet.add(t);
+    }
+    for (final span in doc.querySelectorAll('.ks-facts span')) {
       if (span.text.contains('Tema:') || span.text.contains('Konten:')) {
         for (final a in span.querySelectorAll('a')) {
           final t = a.text.trim();
@@ -96,19 +120,20 @@ class Comics2Scraper {
         }
       }
     }
-    for (final a in infoRoot.querySelectorAll('.infox .genre-info a')) {
-      final t = a.text.trim();
-      if (t.isNotEmpty) genresSet.add(t);
-    }
 
-    final synopsis = (doc.querySelector('#sinopsis .entry-content p')?.text ?? '')
-        .trim()
+    final synopsisText = doc.querySelector('#sinopsis p')?.text.trim() ?? '';
+    final synopsis = (synopsisText.isNotEmpty
+            ? synopsisText
+            : (infoRoot.querySelector('.ks-intro p')?.text.trim() ?? ''))
         .replaceAll(RegExp(r'\s+'), ' ');
 
     final chapters = <ComicsChapterItem>[];
     for (final li in doc.querySelectorAll('#chapter_list ul li')) {
       final link = li.querySelector('.lchx a');
-      final chapterTitle = link?.text.trim() ?? '';
+      final chapterTitle = (link?.text ?? '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .replaceFirst(RegExp(r'\s+UP$', caseSensitive: false), '')
+          .trim();
       final chapterUrl = link?.attributes['href'] ?? '';
       if (chapterTitle.isNotEmpty && chapterUrl.isNotEmpty) {
         chapters.add(ComicsChapterItem(
@@ -175,7 +200,7 @@ class Comics2Scraper {
       }
     }
 
-    var thumbnailUrl = doc.querySelector('.infoanime .thumb img')?.attributes['src'] ?? '';
+    var thumbnailUrl = doc.querySelector('.thumb img')?.attributes['src'] ?? '';
     if (thumbnailUrl.isEmpty && listLink != null && listLink.isNotEmpty) {
       try {
         final parentUrl = _normalizeUrl(listLink);
@@ -183,7 +208,10 @@ class Comics2Scraper {
             .get(Uri.parse(parentUrl), headers: {'User-Agent': deviceUserAgent})
             .timeout(const Duration(seconds: 20));
         final parentDoc = html_parser.parse(parentRes.body);
-        thumbnailUrl = parentDoc.querySelector('.thumb img')?.attributes['src'] ?? '';
+        thumbnailUrl =
+            parentDoc.querySelector('.ks-volume img')?.attributes['src'] ??
+            parentDoc.querySelector('.thumb img')?.attributes['src'] ??
+            '';
       } catch (_) {}
     }
 
@@ -206,28 +234,34 @@ class Comics2Scraper {
         .timeout(const Duration(seconds: 40));
 
     final doc = html_parser.parse(res.body);
-    return doc.querySelectorAll('.animepost').map((el) {
-      final title = el.querySelector('.bigors .tt h3 a')?.text.trim() ?? '';
-      final detailUrl = el.querySelector('.animposx > a')?.attributes['href'] ?? '';
-      var thumb = el.querySelector('.limit img')?.attributes['src'] ?? '';
+    return doc.querySelectorAll('article.k3-card').map((el) {
+      final title = el.querySelector('.k3-copy h3 a')?.text.trim() ?? '';
+      final detailUrl =
+          el.querySelector('a.k3-picture')?.attributes['href'] ??
+          el.querySelector('.k3-copy h3 a')?.attributes['href'] ??
+          '';
+      var thumb = el.querySelector('.k3-pic img')?.attributes['src'] ?? '';
       if (thumb.isEmpty || thumb.contains('data:image')) {
-        thumb = el.querySelector('.limit img')?.attributes['data-src'] ?? '';
+        thumb = el.querySelector('.k3-pic img')?.attributes['data-src'] ?? '';
       }
 
-      final typeClass = (el.querySelector('.limit span.typeflag')?.className ?? '').toLowerCase();
+      final typeRaw = (el.attributes['data-kind'] ?? el.querySelector('.k3-pill')?.text ?? '')
+          .toLowerCase();
       var type = 'Manga';
-      if (typeClass.contains('manhwa')) type = 'Manhwa';
-      if (typeClass.contains('manhua')) type = 'Manhua';
+      if (typeRaw.contains('manhwa')) type = 'Manhwa';
+      if (typeRaw.contains('manhua')) type = 'Manhua';
 
-      final rating = el.querySelector('.rating i')?.text.trim() ?? '';
+      final rating = el.querySelector('.k3-score')?.text.trim() ?? '';
+      final statusRaw = (el.querySelector('.k3-kind')?.text ?? '').split('·').first.trim();
+      final latestChapter = el.querySelector('.k3-by a.k3-ch')?.text.trim() ?? '';
 
       return ComicsSearchItem(
         title: title,
         thumbnailUrl: _normalizeUrl(thumb),
         detailUrl: _normalizeUrl(detailUrl),
         type: type,
-        latestChapter: '',
-        status: 'Unknown',
+        latestChapter: latestChapter,
+        status: statusRaw.isNotEmpty ? statusRaw : 'Unknown',
         additionalInfo: rating.isNotEmpty ? 'Rating: $rating' : '',
         source: alias,
       );
