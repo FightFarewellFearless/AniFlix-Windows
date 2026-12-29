@@ -1,3 +1,6 @@
+# v0.2.3 - (30-Desember-2026)
+## Diperbaiki
+- Softkomik dan Komikindo Error
 # v0.2.2 - (29-Desember-2026)
 ## Diperbaiki
 - [Komiku] Memperbaiki data komik
