@@ -28,7 +28,7 @@ class Comics1Scraper {
   static const String apiUrl = 'https://$apiDomain';
   static const String imageCoverBaseUrl = 'https://cover.softdevices.my.id/softkomik-cover';
   static const String _defaultChapterEncryptionKey =
-      '8671ddc37c4897a30978d9ecca3fb99719ce36614e479616ce087c9e0be3b877';
+      'fc6574bd79486853ccd2ef42576fe4bdaab095a490a5675bf1efa902a18007ee';
   static String _chapterEncryptionKey = _defaultChapterEncryptionKey;
 
   static String _cookie = '';
@@ -181,6 +181,16 @@ class Comics1Scraper {
 
   static Map<String, dynamic>? _tryDecryptJsonPayload(String encryptedPayload, String key) {
     try {
+      final decrypted = CryptoJsDecrypt.decryptAesGcm(encryptedPayload, key);
+      if (decrypted.isNotEmpty) {
+        final decoded = jsonDecode(decrypted);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+    } catch (_) {
+      // Fall back to legacy CryptoJS AES-CBC format.
+    }
+
+    try {
       final decrypted = CryptoJsDecrypt.decrypt(encryptedPayload, key);
       if (decrypted.isEmpty) return null;
       final decoded = jsonDecode(decrypted);
@@ -214,6 +224,62 @@ class Comics1Scraper {
         '''(?:const|let|var|,)\\s*${RegExp.escape(varName)}\\s*=\\s*["']([^"']{16,128})["']''',
       );
       for (final match in assignRe.allMatches(scriptText)) {
+        final key = match.group(1);
+        if (key != null && key.isNotEmpty) {
+          candidates.add(key);
+        }
+      }
+    }
+
+    if (scriptText.contains('AES-GCM') || scriptText.contains('crypto.subtle.decrypt')) {
+      final helperFnRe = RegExp(
+        r'function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{[^}]{0,600}(?:AES-GCM|importKey)',
+      );
+      final helperNames = <String>{};
+      for (final match in helperFnRe.allMatches(scriptText)) {
+        final name = match.group(1);
+        if (name != null && name.isNotEmpty) {
+          helperNames.add(name);
+        }
+      }
+
+      final helperVarNames = <String>{};
+      for (final helperName in helperNames) {
+        final callLiteralRe = RegExp(
+          '''\\b${RegExp.escape(helperName)}\\(\\s*["']([^"']{16,128})["']\\s*\\)''',
+        );
+        for (final match in callLiteralRe.allMatches(scriptText)) {
+          final key = match.group(1);
+          if (key != null && key.isNotEmpty) {
+            candidates.add(key);
+          }
+        }
+
+        final callVarRe = RegExp(
+          '''\\b${RegExp.escape(helperName)}\\(\\s*([A-Za-z_\$][\\w\$]*)\\s*\\)''',
+        );
+        for (final match in callVarRe.allMatches(scriptText)) {
+          final name = match.group(1);
+          if (name != null && name.isNotEmpty) {
+            helperVarNames.add(name);
+          }
+        }
+      }
+
+      for (final varName in helperVarNames) {
+        final assignRe = RegExp(
+          '''(?:const|let|var|,)\\s*${RegExp.escape(varName)}\\s*=\\s*["']([^"']{16,128})["']''',
+        );
+        for (final match in assignRe.allMatches(scriptText)) {
+          final key = match.group(1);
+          if (key != null && key.isNotEmpty) {
+            candidates.add(key);
+          }
+        }
+      }
+
+      final hex64Re = RegExp(r'''["']([0-9a-fA-F]{64})["']''');
+      for (final match in hex64Re.allMatches(scriptText)) {
         final key = match.group(1);
         if (key != null && key.isNotEmpty) {
           candidates.add(key);

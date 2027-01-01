@@ -34,6 +34,23 @@ class CryptoJsDecrypt {
     return encrypter.decrypt(enc.Encrypted(ciphertext), iv: iv);
   }
 
+  /// Decrypts Web Crypto AES-256-GCM payloads formatted as Base64 of
+  /// `12-byte IV || ciphertext || 16-byte auth tag`, with key `SHA-256(utf8(passphrase))`.
+  static String decryptAesGcm(String encryptedBase64, String passphrase) {
+    final raw = base64.decode(encryptedBase64.trim());
+    if (raw.length < 28) {
+      throw const FormatException('Encrypted AES-GCM payload too short');
+    }
+
+    final iv = enc.IV(raw.sublist(0, 12));
+    final ciphertextWithTag = raw.sublist(12);
+    final keyBytes = Uint8List.fromList(sha256.convert(utf8.encode(passphrase)).bytes);
+
+    // Keep default padding so `encrypt` delegates to GCMBlockCipher.process().
+    final encrypter = enc.Encrypter(enc.AES(enc.Key(keyBytes), mode: enc.AESMode.gcm));
+    return encrypter.decrypt(enc.Encrypted(ciphertextWithTag), iv: iv);
+  }
+
   static Uint8List _evpBytesToKey({
     required Uint8List passphraseBytes,
     required Uint8List salt,
